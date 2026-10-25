@@ -343,6 +343,36 @@ export async function deleteAdminModelGroup(name: string): Promise<void> {
   await request(`/admin/model-groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
 }
 
+/** 自定义模型「模型元数据」取值模式：min/max/avg=按成员聚合；model=指定真实模型原值 */
+export type GroupMetadataMode = 'min' | 'max' | 'avg' | 'model';
+
+export interface GroupEffectiveMetadataMember {
+  model_id: string;
+  has_metadata: boolean;
+  max_tokens?: number | null;
+  max_context_tokens?: number | null;
+}
+
+export interface GroupEffectiveMetadata {
+  name: string;
+  metadata_mode: GroupMetadataMode;
+  metadata_model: string;
+  base_model_id: string | null;
+  members: GroupEffectiveMetadataMember[];
+  effective: Record<string, unknown>;
+}
+
+/** 计算自定义模型对外暴露的元数据（按取值模式聚合）。POST /admin/model-groups/effective-metadata */
+export async function previewAdminGroupEffectiveMetadata(body: {
+  name?: string;
+  models?: string[];
+  metadata_model?: string;
+  metadata_mode?: GroupMetadataMode | '';
+}): Promise<GroupEffectiveMetadata> {
+  const r = await request<GroupEffectiveMetadata>('/admin/model-groups/effective-metadata', { method: 'POST', body });
+  return r.data as GroupEffectiveMetadata;
+}
+
 export async function getAdminModelMetadata(): Promise<ModelMetadataResponse> {
   const r = await request<ModelMetadataResponse>('/admin/model-metadata');
   return r.data ?? { models: [], runtime_models: [] };

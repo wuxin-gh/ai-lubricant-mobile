@@ -614,7 +614,9 @@ function ApprovalBlock({ message, t, onResolve }: { message: Extract<ChatMessage
   const submitting = state === 'submitting';
   const stateText = state === 'allowed' ? '已允许' : state === 'denied' ? '已拒绝' : state === 'expired' ? '已过期' : state === 'interrupted' ? '审批已中断' : submitting ? '提交中…' : remainingLabel;
   const stateColor = state === 'allowed' ? t.add : state === 'denied' || state === 'expired' ? t.red : state === 'interrupted' ? t.amber : t.tx3;
-  const commands = message.commands?.length ? message.commands : ['（命令内容为空）'];
+  const commands = message.commands?.length ? message.commands : ['（内容为空）'];
+  const isFileWrite = message.toolName === 'file_write' || message.toolName === 'file_patch';
+  const title = isFileWrite ? '需要文件写入审批' : '需要命令审批';
 
   return (
     <View style={{ backgroundColor: t.amberGhost, borderWidth: 1, borderColor: pending || submitting ? t.amber : t.line, borderRadius: 14, overflow: 'hidden' }}>
@@ -623,14 +625,14 @@ function ApprovalBlock({ message, t, onResolve }: { message: Extract<ChatMessage
           <Icons.terminal size={15} color={pending ? t.amber : stateColor} sw={2} />
         </View>
         <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ color: t.tx, fontSize: 13.5, fontWeight: '700' }}>需要命令审批</Text>
-          <Text numberOfLines={1} style={{ color: t.tx3, fontSize: 10.5, marginTop: 2 }}>{message.toolName || 'node_shell_exec'}{message.nodeId ? ` · ${message.nodeId}` : ''}</Text>
+          <Text style={{ color: t.tx, fontSize: 13.5, fontWeight: '700' }}>{title}</Text>
+          <Text numberOfLines={1} style={{ color: t.tx3, fontSize: 10.5, marginTop: 2 }}>{message.toolName || (isFileWrite ? 'file_write' : 'node_shell_exec')}{message.nodeId ? ` · ${message.nodeId}` : ''}</Text>
         </View>
         {submitting ? <ActivityIndicator size="small" color={t.amber} /> : <Text style={{ color: stateColor, fontSize: 11.5, fontWeight: '700' }}>{stateText}</Text>}
       </View>
       {message.message ? <Text style={{ color: t.tx2, fontSize: 12.5, lineHeight: 18, paddingHorizontal: 13, paddingBottom: 8 }}>{message.message}</Text> : null}
       <View style={{ backgroundColor: t.termBg, marginHorizontal: 10, borderRadius: 10, padding: 10, gap: 6 }}>
-        {commands.map((command, index) => <Text key={`${index}-${command}`} selectable style={{ color: t.termTx, fontFamily: 'monospace', fontSize: 11.5, lineHeight: 17 }}>$ {command}</Text>)}
+        {commands.map((command, index) => <Text key={`${index}-${command}`} selectable style={{ color: t.termTx, fontFamily: 'monospace', fontSize: 11.5, lineHeight: 17 }}>{isFileWrite ? command : `$ ${command}`}</Text>)}
       </View>
       {pending && onResolve ? (
         <View style={{ flexDirection: 'row', gap: 8, padding: 10 }}>

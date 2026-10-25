@@ -84,7 +84,6 @@ export default function AgentManagerScreen() {
                 <Text style={{ color: t.acTx, fontWeight: '700' }}>{a.enabled === false ? '启用' : '停用'}</Text>
               </Pressable>
               <Pressable onPress={() => router.push({ pathname: '/agent/new', params: { agentId: String(a.id) } } as never)} hitSlop={6}><Text style={{ color: t.acTx, fontWeight: '700' }}>发起对话</Text></Pressable>
-              <Pressable onPress={() => router.push('/agent/scheduled' as never)} hitSlop={6}><Text style={{ color: t.acTx, fontWeight: '700' }}>定时任务</Text></Pressable>
               {a.user_id ? <Pressable onPress={() => confirmDelete(a)} hitSlop={6}><Text style={{ color: t.red, fontWeight: '700' }}>删除</Text></Pressable> : null}
             </View>
           </Pressable>

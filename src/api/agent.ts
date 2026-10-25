@@ -430,104 +430,6 @@ export async function uploadAgentConversationAttachment(
   return (await res.json()) as ConversationAttachment;
 }
 
-// ==================== 定时任务（Agent Scheduled Tasks） ====================
-// 后端 /agent/scheduled-tasks*。两种任务：
-// - prompt：到点把 task_prompt 交给 Agent 跑；
-// - script：到点执行 script_code（子进程），必须人工授权（approve-script）才执行。
-
-export type ScheduledTaskKind = 'prompt' | 'script';
-export type ScheduledTaskScriptType = 'python' | 'powershell';
-export type ScheduledTaskOnError = 'none' | 'diagnose' | 'diagnose_fix_retry';
-
-export interface ScheduledTaskListItem {
-  id: number;
-  name: string;
-  cron_expression: string;
-  task_kind: ScheduledTaskKind;
-  enabled: boolean;
-  agent_id?: number | null;
-  user_id?: string | null;
-  last_run_at?: string | null;
-  next_run_at?: string | null;
-  last_result?: string | null;
-  last_exit_code?: number | null;
-  consecutive_failures?: number | null;
-  background?: string | null;
-  on_error?: ScheduledTaskOnError;
-  script_type?: ScheduledTaskScriptType;
-  allow_ai_script_fix?: boolean;
-  approved_hash?: string | null;
-  has_pending_fix?: boolean;
-  api_key_id?: number | null;
-  model?: string | null;
-  created_at?: string;
-}
-
-export interface ScheduledTaskDetail extends ScheduledTaskListItem {
-  task_prompt?: string | null;
-  script_code?: string | null;
-  script_timeout?: number | null;
-  pending_script_code?: string | null;
-  pending_script_hash?: string | null;
-  heal_history?: Array<{ at?: string; exit_code?: number | null; diagnosis?: string; applied?: boolean }>;
-}
-
-export interface CreateScheduledTaskPayload {
-  name: string;
-  cron_expression: string;
-  agent_id?: number | null;
-  enabled?: boolean;
-  task_kind?: ScheduledTaskKind;
-  task_prompt?: string;
-  script_code?: string;
-  script_type?: ScheduledTaskScriptType;
-  script_timeout?: number;
-  background?: string;
-  on_error?: ScheduledTaskOnError;
-  allow_ai_script_fix?: boolean;
-  api_key_id?: number | null;
-  model?: string;
-}
-
-export interface CreateScheduledTaskResult {
-  id: number;
-  name: string;
-  cron_expression: string;
-  task_kind: ScheduledTaskKind;
-  needs_approval?: boolean;
-}
-
-export function listScheduledTasks(): Promise<ScheduledTaskListItem[]> {
-  return agentFetch<ScheduledTaskListItem[]>('/scheduled-tasks');
-}
-
-export function getScheduledTask(jobId: number): Promise<ScheduledTaskDetail> {
-  return agentFetch<ScheduledTaskDetail>(`/scheduled-tasks/${jobId}`);
-}
-
-export function createScheduledTask(payload: CreateScheduledTaskPayload): Promise<CreateScheduledTaskResult> {
-  return agentFetch<CreateScheduledTaskResult>('/scheduled-tasks', { method: 'POST', body: JSON.stringify(payload) });
-}
-
-export function updateScheduledTask(jobId: number, payload: Partial<Omit<CreateScheduledTaskPayload, 'agent_id'>>): Promise<ScheduledTaskDetail> {
-  return agentFetch<ScheduledTaskDetail>(`/scheduled-tasks/${jobId}`, { method: 'PATCH', body: JSON.stringify(payload) });
-}
-
-export function deleteScheduledTask(jobId: number): Promise<{ deleted: boolean }> {
-  return agentFetch(`/scheduled-tasks/${jobId}`, { method: 'DELETE' });
-}
-
-export function runScheduledTaskNow(jobId: number): Promise<{ triggered: boolean }> {
-  return agentFetch(`/scheduled-tasks/${jobId}/run`, { method: 'POST' });
-}
-
-export function toggleScheduledTask(jobId: number): Promise<{ id: number; enabled: boolean }> {
-  return agentFetch(`/scheduled-tasks/${jobId}/toggle`, { method: 'POST' });
-}
-
-export function approveScheduledTaskScript(jobId: number): Promise<{ approved: boolean; id: number }> {
-  return agentFetch(`/scheduled-tasks/${jobId}/approve-script`, { method: 'POST' });
-}
 
 // ==================== Agent 可选 LLM 模型 ====================
 
@@ -563,6 +465,34 @@ export interface ManagedAgentSop {
 export async function getAgentSops(agentId: number): Promise<ManagedAgentSop[]> {
   const data = await agentFetch<{ available?: ManagedAgentSop[] }>(`/agents/${agentId}/sops`);
   return data.available ?? [];
+}
+
+// ==================== 技能目录（输入框 `/` 弹层） ====================
+// GET /agent/agents/{id}/skills：运行时聚合 SOP 目录 + 生效 MCP 服务，只回
+// 名字/描述；正文由服务端在 turn 组装时按需内联进 system prompt。
+export interface AgentSkillItem {
+  kind: 'sop' | 'mcp' | 'pkg';
+  name: string;
+  display_name: string;
+  description: string;
+  enabled?: boolean;
+}
+
+export async function getAgentSkills(agentId: number): Promise<AgentSkillItem[]> {
+  const data = await agentFetch<{ skills?: AgentSkillItem[] }>(`/agents/${agentId}/skills`);
+  return data.skills ?? [];
+}
+
+/** 取光标前正在输入的 `/token` 片段（任意位置行内触发）。 */
+export function skillTokenAt(
+  text: string,
+  caret: number,
+): { start: number; end: number; query: string } | null {
+  const before = text.slice(0, caret);
+  const match = before.match(/(^|[\s（(\[【"'])\/([^\s/（(\[【"']*)$/);
+  if (!match) return null;
+  const token = match[0].slice(match[1].length);
+  return { start: caret - token.length, end: caret, query: token.slice(1) };
 }
 
 export interface BuiltinToolSchema { name: string; description: string }
@@ -788,6 +718,7 @@ export function sendAgentMessage(
   opts: { maxTurns?: number; mode?: AgentExecutionMode; goalConfig?: AgentGoalConfig } = {},
 ): SendMessageHandle {
   return readAgentEventStream(
+    convId,
     `${getBaseUrl()}/agent/conversations/${convId}/messages`,
     {
       content,
@@ -806,24 +737,53 @@ export function retryAgentConversationMessage(
   onEvent: (event: AgentStreamEvent) => void,
 ): SendMessageHandle {
   return readAgentEventStream(
+    convId,
     `${getBaseUrl()}/agent/conversations/${convId}/messages/${encodeURIComponent(String(messageId))}/retry`,
     undefined,
     onEvent,
   );
 }
 
-/** Agent SSE 读取器：普通 send 与 retry 共用。 */
+/**
+ * Agent 事件流读取器：普通 send 与 retry 共用。
+ *
+ * 发送与订阅已分离：POST 只受理这一轮并返回 JSON，实时事件走 GET /events。
+ * 顺序是**先开订阅再发 POST**——反过来会漏掉「服务端已起轮、订阅还没建」之间产生
+ * 的首批事件。首帧 snapshot 是连接时刻的权威历史（旁观方用得上，本函数是发起方，
+ * 已有本地乐观消息，故丢弃）；`end` 是「本轮收口」信号，流随即关闭，同样丢弃。
+ */
 function readAgentEventStream(
-  url: string,
+  convId: string,
+  postUrl: string,
   body: Record<string, unknown> | undefined,
   onEvent: (event: AgentStreamEvent) => void,
 ): SendMessageHandle {
   const controller = new AbortController();
 
   const done = (async () => {
-    let res: Response;
+    // 1) 订阅先就位，杜绝「POST 成功但订阅未建」的事件空窗。
+    let streamRes: Response;
     try {
-      res = await fetchStream(url, {
+      streamRes = await fetchStream(`${getBaseUrl()}/agent/conversations/${convId}/events`, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { ...authHeaders(), Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (controller.signal.aborted) return;
+      throw new ApiError((e as Error)?.message || '网络错误');
+    }
+    if (!streamRes.status || !streamRes.ok) {
+      const data = await streamRes.json().catch(() => null);
+      throw new ApiError(errorMessageFromBody(data, streamRes.status), undefined, streamRes.status);
+    }
+
+    // 2) 受理本轮（JSON 响应，不再承载事件）。失败则中止订阅并抛给调用方——
+    //    与旧实现里「POST 直接报错」的语义一致。
+    let postRes: Response;
+    try {
+      postRes = await fetch(postUrl, {
         method: 'POST',
         credentials: 'include',
         headers: { ...authHeaders(), 'Content-Type': 'application/json' },
@@ -831,23 +791,28 @@ function readAgentEventStream(
         signal: controller.signal,
       });
     } catch (e) {
-      if (controller.signal.aborted) return;
+      controller.abort();
+      if (controller.signal.aborted && (e as Error)?.name === 'AbortError') return;
       throw new ApiError((e as Error)?.message || '网络错误');
     }
-
-    if (!res.status || !res.ok) {
-      const data = await res.json().catch(() => null);
-      throw new ApiError(errorMessageFromBody(data, res.status), undefined, res.status);
+    if (!postRes.ok) {
+      controller.abort();
+      const data = await postRes.json().catch(() => null);
+      throw new ApiError(errorMessageFromBody(data, postRes.status), undefined, postRes.status);
     }
 
-    const stream = res.body;
+    // 3) 逐帧读订阅流。
+    const stream = streamRes.body;
     if (!stream) throw new ApiError('当前环境不支持流式响应');
 
     const reader = stream.getReader();
     const decoder = new TextDecoder();
     const parser = new IncrementalSseParser(({ data }) => {
       try {
-        onEvent(JSON.parse(data) as AgentStreamEvent);
+        const event = JSON.parse(data) as { type?: string } & AgentStreamEvent;
+        // snapshot / end 是新帧：发起方的乐观消息已就位，不需要它们。
+        if (event.type === 'snapshot' || event.type === 'end') return;
+        onEvent(event);
       } catch {
         /* 跳过坏帧，不中断整条流 */
       }
@@ -868,6 +833,89 @@ function readAgentEventStream(
   })();
 
   return { done, cancel: () => controller.abort() };
+}
+
+/**
+ * 订阅一条对话的实时事件（旁观 / 补齐自己那轮的事件都用它）。
+ *
+ * 与发送流同一个 `/events` 端点：首帧 snapshot 是连接时刻的权威历史，其后是增量。
+ * 断线或服务端 end 都经 onEnd 交回，重连与重拉由调用方决定——服务端不记订阅状态。
+ */
+export function watchAgentConversation(
+  convId: string,
+  handlers: {
+    onSnapshot?: (messages: unknown[]) => void;
+    onEvent?: (event: AgentStreamEvent) => void;
+    onEnd?: (reason?: string) => void;
+  },
+): { close: () => void } {
+  const controller = new AbortController();
+  let closed = false;
+
+  void (async () => {
+    let res: Response;
+    try {
+      res = await fetchStream(`${getBaseUrl()}/agent/conversations/${convId}/events`, {
+        method: 'GET',
+        credentials: 'include',
+        headers: { ...authHeaders(), Accept: 'text/event-stream' },
+        signal: controller.signal,
+      });
+    } catch (e) {
+      if (closed) return;
+      handlers.onEnd?.((e as Error)?.message || '网络错误');
+      return;
+    }
+    if (!res.status || !res.ok) {
+      const data = await res.json().catch(() => null);
+      handlers.onEnd?.(errorMessageFromBody(data, res.status));
+      return;
+    }
+    const stream = res.body;
+    if (!stream) {
+      handlers.onEnd?.('当前环境不支持流式响应');
+      return;
+    }
+
+    const reader = stream.getReader();
+    const decoder = new TextDecoder();
+    const parser = new IncrementalSseParser(({ data }) => {
+      try {
+        const frame = JSON.parse(data) as { type?: string };
+        if (frame.type === 'snapshot') {
+          handlers.onSnapshot?.((frame as { messages?: unknown[] }).messages || []);
+          return;
+        }
+        handlers.onEvent?.(frame as AgentStreamEvent);
+      } catch {
+        /* 跳过坏帧，不中断整条流 */
+      }
+    });
+    try {
+      for (;;) {
+        const { done: eof, value } = await reader.read();
+        if (eof) break;
+        parser.push(decoder.decode(value, { stream: true }));
+      }
+      parser.push(decoder.decode());
+      parser.finish();
+    } catch (e) {
+      if (!closed && !controller.signal.aborted) {
+        handlers.onEnd?.((e as Error)?.message || '网络错误');
+        return;
+      }
+    } finally {
+      reader.cancel().catch(() => undefined);
+    }
+    if (!closed) handlers.onEnd?.();
+  })();
+
+  return {
+    close: () => {
+      closed = true;
+      controller.abort();
+    },
+  };
 }
 
 // ==================== 聊天流式发送（OpenAI 兼容 SSE） ====================
@@ -1035,7 +1083,7 @@ export function chatMedia(payload: ChatMediaPayload): Promise<Record<string, unk
 // ==================== 聊天附件上传 ====================
 
 export interface ConversationAttachment {
-  /** 落盘相对路径（聊天落在 agent/temp）。 */
+  /** 落盘相对路径（聊天落在非 Agent 兜底工作区）。 */
   path: string;
   filename: string;
   size: number;

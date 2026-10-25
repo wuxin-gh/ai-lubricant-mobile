@@ -60,28 +60,10 @@ export interface UserTaskSummary {
 }
 
 export interface UserTaskDetail extends UserTaskSummary {
-  log_store?: string | null;
-  mcp_config?: Record<string, unknown>[];
-  skill_config?: Record<string, unknown>[];
-  plugin_config?: Record<string, unknown>[];
   mcp_overlay?: Record<string, unknown>[];
   /** 创建时勾选的新资源装进环境/节点本机的失败清单（best-effort，不阻断创建）。 */
   env_install_warnings?: string[];
 }
-
-/**
- * 资源引用绑定。裸 id 字符串 = 旧表引用；``{reference_id, entries}`` = 统一资源池
- * 引用（按 entries 过滤子技能，缺省=整个集合）；``{resource_id, entries}`` 同理走
- * 旧表。服务端 resolve_reference_specs 按这些键分流。
- */
-export type TaskResourceBinding =
-  | string
-  | { resource_id?: string; reference_id?: string; entries?: string[] };
-
-/** MCP 绑定：团队引用 {resource_id}，或内置服务/实例 {service_id, param_key?, param_values?}。 */
-export type TaskMcpBinding =
-  | { resource_id: string }
-  | { service_id: number; param_key?: string; param_values?: string[] };
 
 export interface CreateUserTaskPayload {
   content: string;
@@ -98,8 +80,6 @@ export interface CreateUserTaskPayload {
   extra?: {
     project_id?: string;
     issue_id?: string;
-    skill_ids?: TaskResourceBinding[];
-    plugin_ids?: TaskResourceBinding[];
   };
   mode?: string;
   // 执行环境档位：isolated（默认/缺省，一次性 home）/ shared（节点上命名的持久
@@ -116,9 +96,6 @@ export interface CreateUserTaskPayload {
   expires_at?: number;
   expected_client_id?: string;
   bootstrap_content?: string;
-  skill_config?: Record<string, unknown>[];
-  mcp_config?: TaskMcpBinding[];
-  plugin_config?: Record<string, unknown>[];
   // 子 Key 收窄参数（复用既有 api_keys 列）。省略=继承父级。注意：可用模型的
   // 真相源是 ``models``（服务端同源写 models_snapshot 与子 Key model_whitelist），
   // 服务端虽声明了 model_whitelist 但不消费，故这里不暴露。
@@ -139,22 +116,17 @@ export interface UserTaskList {
   rows: UserTaskSummary[];
 }
 
+/**
+ * 最新一条消息的 token 用量（不是任务累计）——与对话区进度圈同口径。
+ * 后端没有消息时返回空对象 `{}`，字段都是可选的。
+ */
 export interface UserTaskStats {
-  input_tokens: number;
-  output_tokens: number;
-  total_tokens: number;
-  llm_requests?: number;
-}
-
-export interface UserTaskLog {
-  id: number;
-  request_id?: string;
-  request_path?: string;
-  model?: string;
-  status_code?: number;
+  input_tokens?: number;
+  output_tokens?: number;
   total_tokens?: number;
-  created_at?: string | number;
-  [key: string]: unknown;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  model?: string;
 }
 
 export interface UserTaskFileEntry {
@@ -278,7 +250,7 @@ export async function createUserTask(payload: CreateUserTaskPayload): Promise<Us
   return stripPlaintextKey(response.data);
 }
 
-export async function updateUserTask(taskId: string, payload: { title?: string; summary?: string; mode?: string; mode_label?: string; reasoning_effort?: string; mcp_config?: Record<string, unknown>[]; skill_config?: Record<string, unknown>[]; plugin_config?: Record<string, unknown>[] }) {
+export async function updateUserTask(taskId: string, payload: { title?: string; summary?: string; mode?: string; mode_label?: string; reasoning_effort?: string }) {
   return (await request<{ ok?: boolean; config_resync?: { applied?: string[]; failed?: string[]; skipped?: string[] } }>(taskPath(taskId), { method: 'PUT', body: payload })).data;
 }
 
@@ -372,17 +344,6 @@ export async function listUserTaskEventsHistory(taskId: string, before?: number,
 export async function getUserTaskStats(taskId: string): Promise<UserTaskStats> {
   const response = await request<UserTaskStats>(`${taskPath(taskId)}/stats`);
   return response.data ?? { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
-}
-
-export async function listUserTaskLogs(taskId: string, limit = 100, offset = 0): Promise<{ total?: number; rows: UserTaskLog[] }> {
-  const response = await request<{ total?: number; rows?: UserTaskLog[]; logs?: UserTaskLog[] }>(`${taskPath(taskId)}/logs`, { query: { limit, offset } });
-  return { total: response.data?.total, rows: response.data?.rows ?? response.data?.logs ?? [] };
-}
-
-export async function getUserTaskLog(taskId: string, logId: number): Promise<UserTaskLog> {
-  const response = await request<UserTaskLog>(`${taskPath(taskId)}/logs/${logId}`);
-  if (!response.data) throw new ApiError('日志不存在', undefined, 404);
-  return response.data;
 }
 
 export async function getUserTaskFiles(taskId: string, path = '/'): Promise<UserTaskFileResponse> {

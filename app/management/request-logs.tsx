@@ -197,6 +197,7 @@ export default function RequestLogsScreen() {
                   {row.stream ? <Chip text="流式" /> : null}
                   {(row.attempt_no ?? 0) > 1 ? <Chip text={`重试 ${row.attempt_no}`} color={t.amber} bg={t.amberGhost} /> : null}
                   {row.client_type ? <Chip text={row.client_type} /> : null}
+                  {row.routing_detail?.is_compaction ? <Chip text="压缩" color={t.acTx} bg={t.acGhost} /> : null}
                 </View>
               </View>
               <Icons.chevron size={15} color={t.tx3} sw={1.8} />
@@ -244,7 +245,17 @@ export default function RequestLogsScreen() {
             <DetailRow label="时间" value={fmtFullTime(detail.time)} />
             <DetailRow label="请求 ID" value={detail.request_id} mono />
             {detail.api_key_name ? <DetailRow label="API Key" value={detail.api_key_name} /> : null}
-            {detail.client_type ? <DetailRow label="客户端" value={detail.client_type} /> : null}
+            {detail.client_type ? (
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                <Text style={{ color: t.tx2, fontSize: 13.5, width: 80 }}>客户端</Text>
+                <Text style={{ color: t.tx, fontSize: 13.5, flex: 1 }}>{detail.client_type}</Text>
+                {detail.routing_detail?.is_compaction && (
+                  <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4, backgroundColor: t.acGhost, borderWidth: 1, borderColor: t.ac }}>
+                    <Text style={{ color: t.acTx, fontSize: 11, fontWeight: '600' }}>压</Text>
+                  </View>
+                )}
+              </View>
+            ) : null}
             {detail.endpoint ? <DetailRow label="入口" value={detail.endpoint} mono /> : null}
             {detail.router_request_path ? <DetailRow label="上游路径" value={detail.router_request_path} mono multiline /> : null}
             {detail.upstream_status != null ? <DetailRow label="上游状态码" value={String(detail.upstream_status)} /> : null}

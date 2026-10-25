@@ -33,8 +33,7 @@ import { DetailRow } from '@/components/admin-ui';
 import { Icons } from '@/components/Icons';
 import { TaskConversationPanel } from '@/features/task/TaskConversationPanel';
 import { TaskFilesPanel } from '@/features/task/TaskFilesPanel';
-import { TaskLogsSheet, TaskPortsSheet } from '@/features/task/TaskWorkspaceSheets';
-import { TaskResourcePanel } from '@/features/task/TaskResourcePanel';
+import { TaskPortsSheet } from '@/features/task/TaskWorkspaceSheets';
 import { describeTaskRuntimeState } from '@/features/task/taskRuntimeState';
 import { nodeHealthOf, nodeModeOptions } from '@/features/task/nodeHealth';
 import { formatDateTime, taskDisplayName } from '@/utils/format';
@@ -102,7 +101,7 @@ export default function TaskWorkspaceScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
 
   const [task, setTask] = useState<UserTaskDetail | null>(null);
-  const [stats, setStats] = useState<UserTaskStats>({ input_tokens: 0, output_tokens: 0, total_tokens: 0, llm_requests: 0 });
+  const [stats, setStats] = useState<UserTaskStats>({});
   const [models, setModels] = useState<AvailableModel[]>([]);
   const [nodes, setNodes] = useState<Node[]>([]);
   const [loading, setLoading] = useState(true);
@@ -112,7 +111,6 @@ export default function TaskWorkspaceScreen() {
   const [tab, setTab] = useState<Tab>('conversation');
   const [moreOpen, setMoreOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
   const [portsOpen, setPortsOpen] = useState(false);
   const busyRef = useRef(false);
   // 节点列表失败时回退取最新值用 ref，不进 refresh 依赖（见下）。
@@ -144,7 +142,7 @@ export default function TaskWorkspaceScreen() {
       // Web 以父 Key 的可用范围拉模型；任务子 Key 是运行时凭据，不适合做选择器授权入口。
       const modelKeyId = detail.parent_api_key_id || detail.api_key_id;
       const [nextStats, modelRows, nodeRows] = await Promise.all([
-        getUserTaskStats(id).catch(() => ({ input_tokens: 0, output_tokens: 0, total_tokens: 0, llm_requests: 0 }) as UserTaskStats),
+        getUserTaskStats(id).catch(() => ({}) as UserTaskStats),
         modelKeyId ? listChatModels(Number(modelKeyId)).catch(() => [] as AvailableModel[]) : Promise.resolve([] as AvailableModel[]),
         // 节点列表是健康对账的依据（Web useCommonData().nodes）；失败时保留上一批，
         // 不让一次网络抖动把「节点正常」闪成「节点不存在」。
@@ -257,7 +255,7 @@ export default function TaskWorkspaceScreen() {
   if (!task) return null;
 
   const runtimeState = describeTaskRuntimeState(task);
-  const { hasRuntime, runtimeActive } = runtimeState;
+  const { workspaceReady, runtimeActive } = runtimeState;
   const dispatchFailed = task.workspace_state === 'dispatch_failed';
   // 活跃模型 = models_snapshot 头部；model_id 是 ProjectTask 绑定 UUID，非模型名。
   const currentModel = task.models?.[0] || '';
@@ -319,7 +317,7 @@ export default function TaskWorkspaceScreen() {
         {tab === 'conversation' ? (
           <TaskConversationPanel
             task={task}
-            statsTotalTokens={stats.total_tokens}
+            statsTotalTokens={stats.total_tokens ?? 0}
             models={models}
             modelMaxTokens={Number(currentModelMeta?.max_context_tokens) || undefined}
             modeOptions={modeOptions}
@@ -346,14 +344,10 @@ export default function TaskWorkspaceScreen() {
             <Pressable onPress={() => setMoreOpen(false)} hitSlop={8}><Icons.x size={18} color={t.tx2} sw={2.1} /></Pressable>
           </View>
           <ScrollView contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 8, gap: 9 }}>
-            <ActionRow icon="folder" label="工作区文件" sub={hasRuntime ? '查看任务工作目录与改动' : '运行时未就绪'} t={t} disabled={!hasRuntime} onPress={() => { setMoreOpen(false); setTab('files'); }} />
-            <ActionRow icon="info" label="任务信息" sub={`${formatTokens(stats.total_tokens)} tokens · ${stats.llm_requests ?? 0} 次模型请求`} t={t} onPress={() => { setMoreOpen(false); setInfoOpen(true); }} />
-            <ActionRow icon="file" label="请求日志" sub="网关请求记录与请求/响应明细" t={t} onPress={() => { setMoreOpen(false); setLogsOpen(true); }} />
-            <ActionRow icon="eye" label="端口预览" sub={hasRuntime ? '工作区监听端口与预览链接' : '运行时未就绪'} t={t} disabled={!hasRuntime} onPress={() => { setMoreOpen(false); setPortsOpen(true); }} />
-            <Text style={{ color: t.tx3, fontSize: 11.5, fontWeight: '700', paddingHorizontal: 6, paddingTop: 4 }}>运行期资源配置</Text>
-            <View style={{ paddingHorizontal: 4, paddingTop: 2 }}>
-              <TaskResourcePanel task={task} onChanged={() => void refresh()} />
-            </View>
+            <ActionRow icon="folder" label="工作区文件" sub={workspaceReady ? '查看任务工作目录与改动' : '运行时未就绪'} t={t} disabled={!workspaceReady} onPress={() => { setMoreOpen(false); setTab('files'); }} />
+            <ActionRow icon="info" label="任务信息" sub={stats.total_tokens ? `本轮 ${formatTokens(stats.total_tokens)} tokens` : '查看任务详情与用量'} t={t} onPress={() => { setMoreOpen(false); setInfoOpen(true); }} />
+            <ActionRow icon="eye" label="端口预览" sub={workspaceReady ? '工作区监听端口与预览链接' : '运行时未就绪'} t={t} disabled={!workspaceReady} onPress={() => { setMoreOpen(false); setPortsOpen(true); }} />
+            {/* 资源归环境：任务详情不再提供技能/MCP/插件增删（那些在环境页维护）。 */}
             {/* 没有独立「重启/开始运行」入口：删除是唯一不可恢复边界，没有运行时
                 时直接发送消息会自动恢复。重启运行环境是维护动作（清进程内上下文，
                 工作区与对话保留），只在运行中提供。 */}
@@ -407,8 +401,8 @@ export default function TaskWorkspaceScreen() {
               {task.completed_at ? <DetailRow label="完成时间" value={formatTaskDate(task.completed_at)} /> : null}
             </Card>
             <Card style={{ padding: 14 }}>
-              <Text style={{ color: t.tx3, fontSize: 12, fontWeight: '700', marginBottom: 8 }}>用量</Text>
-              <Text style={{ color: t.tx, fontSize: 14 }}>{formatTokens(stats.total_tokens)} total · {formatTokens(stats.input_tokens)} input · {formatTokens(stats.output_tokens)} output · {stats.llm_requests ?? 0} requests</Text>
+              <Text style={{ color: t.tx3, fontSize: 12, fontWeight: '700', marginBottom: 8 }}>本轮用量</Text>
+              <Text style={{ color: t.tx, fontSize: 14 }}>{formatTokens(stats.total_tokens)} 总 · {formatTokens(stats.input_tokens)} 入 · {formatTokens(stats.output_tokens)} 出{stats.model ? ` · ${stats.model}` : ''}</Text>
             </Card>
             {task.dispatch_error ? <View style={{ padding: 12, borderRadius: 13, backgroundColor: t.redGhost }}><Text style={{ color: t.red, fontSize: 12.5, lineHeight: 19 }}>派发失败：{task.dispatch_error}</Text></View> : null}
             {task.runtime_stage?.detail ? <View style={{ padding: 12, borderRadius: 13, backgroundColor: task.runtime_stage.ok === false ? t.redGhost : t.bg3 }}><Text style={{ color: task.runtime_stage.ok === false ? t.red : t.tx2, fontSize: 12.5, lineHeight: 19 }}>{task.runtime_stage.label || task.runtime_stage.stage}：{task.runtime_stage.detail}</Text></View> : null}
@@ -416,7 +410,6 @@ export default function TaskWorkspaceScreen() {
         </View>
       </Modal>
 
-      {logsOpen ? <TaskLogsSheet taskId={task.id} onClose={() => setLogsOpen(false)} /> : null}
       {portsOpen ? <TaskPortsSheet taskId={task.id} onClose={() => setPortsOpen(false)} /> : null}
     </View>
   );

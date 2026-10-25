@@ -283,8 +283,7 @@ export interface CreateTaskReq {
   node_id: string;
   task_type: TaskType;
   repo: { repo_url?: string; branch?: string; zip_url?: string; repo_filename?: string };
-  resource: { core: number; memory: number; life: number };
-  extra?: { skill_ids?: string[]; project_id?: string; issue_id?: string };
+  extra?: { project_id?: string; issue_id?: string };
   git_identity_id?: string;
 }
 
@@ -404,9 +403,6 @@ export interface AssignIssueReq {
   expires_at?: number;
   expected_client_id?: string;
   bootstrap_content?: string;
-  skill_config?: Record<string, unknown>[];
-  mcp_config?: Record<string, unknown>[];
-  plugin_config?: Record<string, unknown>[];
 }
 
 /** Issue 确认请求体（task 完成后人工确认/打回）。 */

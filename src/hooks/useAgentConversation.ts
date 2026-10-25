@@ -16,6 +16,7 @@ import {
   sendAgentMessage,
   updateAgentConversation,
   uploadAgentConversationAttachment,
+  watchAgentConversation,
   type AgentConversation,
   type AgentStoredMessage,
   type AttachmentMediaPart,
@@ -25,7 +26,7 @@ import {
   type AgentGoalConfig,
 } from '@/api/agent';
 import { ApiError } from '@/api/client';
-import type { ChatMessage } from '@/messages/handler';
+import type { ChatMessage, AskQuestion } from '@/messages/handler';
 
 let seq = 0;
 const nextId = () => `a${(seq += 1)}`;
@@ -160,6 +161,8 @@ export interface AgentConversationState {
   updateContext: (patch: { model?: string; reasoning_effort?: string; system_prompt?: string }) => Promise<void>;
   /** 通过服务端 retry endpoint 重试最后一条失败 assistant。 */
   retryFailed: () => Promise<void>;
+  /** 会话运行状态（conversation_state 事件驱动）：底部状态条显示当前在干什么。 */
+  runState: { run_status?: string; run_status_info?: string } | null;
 }
 
 export function useAgentConversation(convId: string | undefined): AgentConversationState {
@@ -168,12 +171,22 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
   const [loading, setLoading] = useState(true);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState('');
+  // 会话运行状态（conversation_state 事件驱动）：底部状态条显示当前在干什么。
+  const [runState, setRunState] = useState<{ run_status?: string; run_status_info?: string } | null>(null);
   const handleRef = useRef<SendMessageHandle | null>(null);
   // 本轮 tool_call 的下标 → 消息 id，用于把 tool_result 回填到对应工具卡。
   const toolIdxRef = useRef<Map<number, string>>(new Map());
   // 最新消息列表镜像：applyEvent 用 setMessages(prev => …) 写状态，但 reload 里
   // 读的是闭包里的旧 messages，故单独维护一份镜像供 reload 合并已裁决的审批卡。
   const messagesRef = useRef<ChatMessage[]>([]);
+  // 快照-增量对齐：content/reasoning 的 offset 是落库前的累积长度（权威前缀），
+  // 晚加入的旁观者/重连后的观察者可能收到已含在快照里的增量——offset < 已落长度
+  // 即跳过；缺口（>）触发整页重拉对齐。两者都不可用时（旧服务端无 offset）退化为
+  // 无条件追加，行为同改动前。
+  const contentLenRef = useRef(0);
+  const reasoningLenRef = useRef(0);
+  // 增量出现缺口（offset 越过水位）= 客户端错过了中间段：本轮改为整页重拉对齐。
+  const needReloadRef = useRef(false);
 
   const reload = useCallback(async () => {
     if (!convId) return;
@@ -199,6 +212,16 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
       }
       setMessages([...baseHistory, ...localResolvedApprovals, ...pendingApprovals]);
       messagesRef.current = [...baseHistory, ...localResolvedApprovals, ...pendingApprovals];
+      // 重置 offset 水位：只认「历史里仍在 streaming 的那条 assistant」——它的
+      // content/reasoning 就是当前这一轮的权威前缀。已经落定的轮次水位归零，否则
+      // 下一轮的 offset 从 0 起会被误判成「已含」而整段丢掉。
+      const streamingRow = [...stored].reverse().find(
+        (m) => (m as { role?: string; status?: string })?.role === 'assistant'
+          && (m as { status?: string })?.status === 'streaming',
+      ) as { content?: unknown; reasoning?: unknown } | undefined;
+      contentLenRef.current = streamingRow ? String(streamingRow.content || '').length : 0;
+      reasoningLenRef.current = streamingRow ? String(streamingRow.reasoning || '').length : 0;
+      needReloadRef.current = false;
       setError('');
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error)?.message || '加载对话失败');
@@ -224,11 +247,36 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
   }, []);
 
   const applyEvent = useCallback((ev: AgentStreamEvent) => {
+    // 会话级状态：驱动底部状态条（与 Web/CDP 同口径），不进消息流。
+    if (ev.type === 'conversation_state') {
+      const st = (ev as Record<string, unknown>).state as { run_status?: string; run_status_info?: string } | undefined;
+      if (st && typeof st === 'object') setRunState(st);
+      return;
+    }
+    if (ev.type === 'approval_resolved') {
+      // 审批在其他端被裁决/批量放行：按 id 把卡翻状态。
+      const cid = String((ev as Record<string, unknown>).confirmation_id ?? '');
+      const result = String((ev as Record<string, unknown>).result ?? '');
+      if (!cid) return;
+      commitMessages((prev) => prev.map((m) => m.kind === 'approval' && m.approvalId === cid && (m.state === 'pending' || m.state === 'submitting')
+        ? { ...m, state: result === 'allow' ? 'allowed' as const : result === 'deny' ? 'denied' as const : 'expired' as const }
+        : m));
+      return;
+    }
     commitMessages((prev) => {
       switch (ev.type) {
         case 'content': {
           const text = typeof ev.text === 'string' ? ev.text : '';
           if (!text) return prev;
+          // offset 小于已落库水位 = 该段已含在历史里（旁观订阅跨过快照的窗口里到
+          // 的旧增量）→ 跳过；> 水位 = 错过了中间段 → 标记重拉，本轮不再增量。
+          if (typeof ev.offset === 'number') {
+            if (ev.offset < contentLenRef.current) return prev;
+            if (ev.offset > contentLenRef.current) { needReloadRef.current = true; return prev; }
+            contentLenRef.current = ev.offset + text.length;
+          } else {
+            contentLenRef.current += text.length;
+          }
           const last = prev[prev.length - 1];
           // 增量拼接必须换新对象，否则 React.memo 比较不出文本增长。
           if (last?.kind === 'agent') return [...prev.slice(0, -1), { ...last, text: last.text + text }];
@@ -238,6 +286,13 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
           // 思考增量复用现有 thought 块（ThoughtBlock 渲染），与正文分开累积。
           const text = typeof ev.text === 'string' ? ev.text : '';
           if (!text) return prev;
+          if (typeof ev.offset === 'number') {
+            if (ev.offset < reasoningLenRef.current) return prev;
+            if (ev.offset > reasoningLenRef.current) { needReloadRef.current = true; return prev; }
+            reasoningLenRef.current = ev.offset + text.length;
+          } else {
+            reasoningLenRef.current += text.length;
+          }
           const last = prev[prev.length - 1];
           // 增量拼接必须换新对象，否则 React.memo 比较不出文本增长。
           if (last?.kind === 'thought') return [...prev.slice(0, -1), { ...last, text: last.text + text }];
@@ -305,12 +360,41 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
           return row ? [...prev, row] : prev;
         }
         case 'question': {
-          // Agent 主动提问（非审批），作为正文追加一条提示。
-          const text = String((ev as Record<string, unknown>).question ?? (ev as Record<string, unknown>).message ?? '需要补充信息');
-          if (!text) return prev;
-          const last = prev[prev.length - 1];
-          if (last?.kind === 'agent') return [...prev.slice(0, -1), { ...last, text: last.text ? `${last.text}\n\n${text}` : text }];
-          return [...prev, { id: nextId(), kind: 'agent', text }];
+          // ask_user 多题：把 questions[] 展平成一条 ask 消息（复用 AskBlock 多题表单）。
+          // 兼容旧形状：只传 question 时合成单题。修历史 bug：旧实现读 ev.question 而非
+          // ev.data.question（服务端把 question 嵌在 data 里），命中兜底文案「需要补充信息」。
+          const data = (ev as Record<string, unknown>).data && typeof (ev as Record<string, unknown>).data === 'object'
+            ? (ev as Record<string, unknown>).data as Record<string, unknown>
+            : (ev as Record<string, unknown>);
+          const rawQs = Array.isArray(data.questions) ? data.questions as unknown[] : [];
+          const questions: AskQuestion[] = [];
+          for (const q of rawQs) {
+            const item = q && typeof q === 'object' ? q as Record<string, unknown> : {};
+            const question = String(item.question ?? '').trim();
+            if (!question) continue;
+            const options: { label: string; description?: string }[] = [];
+            if (Array.isArray(item.options)) {
+              for (const o of item.options as unknown[]) {
+                const opt = o && typeof o === 'object' ? o as Record<string, unknown> : {};
+                const label = String(opt.label ?? (typeof o === 'string' ? o : '')).trim();
+                if (!label) continue;
+                options.push(opt.description ? { label, description: String(opt.description) } : { label });
+              }
+            }
+            questions.push({
+              question,
+              custom: item.allow_custom !== false,
+              multiSelect: Boolean(item.multi_select),
+              options,
+            });
+          }
+          // 旧形状兜底：只有 question 文本无 options → 仍合成单题（开放问答）。
+          if (!questions.length) {
+            const fallback = String(data.question ?? (ev as Record<string, unknown>).message ?? '');
+            if (!fallback.trim()) return prev;
+            return [...prev, { id: nextId(), kind: 'agent', text: fallback }];
+          }
+          return [...prev, { id: nextId(), kind: 'ask', askId: String((ev as Record<string, unknown>).message_id ?? nextId()), status: 'pending', questions }];
         }
         case 'retry': {
           const msg = ev.message ? `模型调用失败，正在重试：${ev.message}` : '模型调用失败，正在重试';
@@ -372,11 +456,48 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
         }
         case 'error':
           return [...prev, { id: nextId(), kind: 'error', text: String(ev.message || '执行出错') }];
+        case 'end':
+          // 本轮收口：增量出现过缺口（客户端错过了中间段）才整页重拉对齐，
+          // 否则什么都不做——落库由服务端 checkpoint 渐进写回，无缺口时重拉是浪费。
+          if (needReloadRef.current) {
+            needReloadRef.current = false;
+            setTimeout(() => { void reload(); }, 0);
+          }
+          return prev;
         default:
           return prev; // turn_start / turn_end 暂不单独渲染
       }
     });
-  }, [commitMessages]);
+  }, [commitMessages, reload]);
+
+  // 旁观订阅：本机没有自己这轮（streaming=false）时连 /events，把别人发起的那轮
+  // 的事件实时喂进来。本机自己发时 streaming=true，effect 清理退订——那一轮由发流
+  // 自己收，两者互斥，不会双份拼接。
+  useEffect(() => {
+    if (!convId || streaming) return;
+    let stopped = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let handle: { close: () => void } | null = null;
+    const connect = () => {
+      if (stopped) return;
+      handle = watchAgentConversation(convId, {
+        onSnapshot: () => { /* 快照即权威历史，交给 reload 的既有逻辑；这里不再拉 */ },
+        onEvent: applyEvent,
+        onEnd: () => {
+          if (stopped) return;
+          // 本轮收口（或断线）：补一次权威对齐，并延迟重订阅接下一轮。
+          void reload();
+          retryTimer = setTimeout(connect, 3000);
+        },
+      });
+    };
+    connect();
+    return () => {
+      stopped = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      handle?.close();
+    };
+  }, [convId, streaming, applyEvent, reload]);
 
   const send = useCallback(
     (text: string, opts?: { mode?: AgentExecutionMode; goalConfig?: AgentGoalConfig; attachments?: { uri: string; name: string; mimeType?: string }[] }) => {
@@ -494,5 +615,5 @@ export function useAgentConversation(convId: string | undefined): AgentConversat
     }
   }, [applyEvent, convId, reload, streaming]);
 
-  return { conversation, messages, loading, streaming, error, send, abort, reload, resolveApproval, updateContext, retryFailed };
+  return { conversation, messages, loading, streaming, error, send, abort, reload, resolveApproval, updateContext, retryFailed, runState };
 }

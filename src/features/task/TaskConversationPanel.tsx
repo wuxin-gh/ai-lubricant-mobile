@@ -42,13 +42,12 @@ import {
   type DisplayEvent,
   type SubagentRecord,
 } from '@/features/task/taskEventStream';
-import { SkillSheet } from '@/components/sheets';
 import { StreamBlock, ToolCard } from '@/components/StreamBlocks';
 import { MicButton } from '@/components/MicButton';
 import { newClientMessageId } from '@/features/task/clientMessageId';
 import { useSpeechToText } from '@/speech/useSpeechToText';
 import { Ring } from '@/components/ui';
-import type { AvailableCommand, ChatMessage } from '@/messages/handler';
+import type { ChatMessage } from '@/messages/handler';
 import { Icons, Spinner } from '@/components/Icons';
 import { spacing, useTheme, type Theme } from '@/theme';
 
@@ -143,8 +142,6 @@ export function TaskConversationPanel({
   const [nextBefore, setNextBefore] = useState<number | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
-  const [skillPickerOpen, setSkillPickerOpen] = useState(false);
-  const [availableSkills, setAvailableSkills] = useState<AvailableCommand[]>([]);
   const [contextUsage, setContextUsage] = useState<{ used: number; size: number } | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modePickerOpen, setModePickerOpen] = useState(false);
@@ -192,15 +189,6 @@ export function TaskConversationPanel({
   }, []);
   const onSpeechError = useCallback((msg: string) => { setError(msg); }, []);
   const speech = useSpeechToText({ onText: onSpeechText, onError: onSpeechError });
-
-  useEffect(() => {
-    const commands = (task.skill_config || []).flatMap((item) => {
-      const name = String(item.name || item.command || '').replace(/^\//, '').trim();
-      if (!name) return [];
-      return [{ name, description: typeof item.description === 'string' ? item.description : undefined }];
-    });
-    setAvailableSkills(commands);
-  }, [task.skill_config]);
 
   const copyAll = useCallback(async (text: string) => {
     try { await Clipboard.setStringAsync(text); } catch { /* ignore */ }
@@ -489,11 +477,6 @@ export function TaskConversationPanel({
     })();
   }, [canInteract, onResult, sending, task.id]);
 
-  const pickSkill = useCallback((name: string) => {
-    setSkillPickerOpen(false);
-    onMessageChange(`/${name} `);
-  }, [onMessageChange]);
-
   const retryEvent = useCallback(async (errorEvent: DisplayEvent, index: number) => {
     if (retryingId) return;
     const retryId = eventLogicalId(errorEvent);
@@ -664,12 +647,6 @@ export function TaskConversationPanel({
       {/* 输入器：模型 / 模式 / 思考等级 / token / 上下文 一线到位 */}
       <View style={{ paddingTop: 6, paddingHorizontal: spacing.pad, paddingBottom: 6 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
-          {availableSkills.length ? (
-            <Pressable onPress={() => setSkillPickerOpen(true)} disabled={inputDisabled} style={pillStyle(t, inputDisabled)}>
-              <Icons.brain size={11} color={t.acTx} sw={2.2} />
-              <Text style={pillTextStyle(t, t.acTx)}>技能</Text>
-            </Pressable>
-          ) : null}
           {QUICK_PROMPTS.map((p) => (
             <Pressable key={p.label} onPress={() => sendQuick(p.text)} disabled={inputDisabled} style={({ pressed }) => [pillStyle(t, inputDisabled), pressed && { opacity: 0.7 }]}>
               <Text style={pillTextStyle(t, t.acTx)}>{p.label}</Text>
@@ -691,7 +668,7 @@ export function TaskConversationPanel({
             <Icons.cube size={11} color={t.tx2} sw={2.2} />
             <Text style={pillTextStyle(t, t.tx2)} numberOfLines={1}>{currentModel}</Text>
           </Pressable>
-          {statsTotalTokens > 0 ? <Text style={{ color: t.tx3, fontSize: 11, paddingHorizontal: 2 }} numberOfLines={1}>{formatTokens(statsTotalTokens)} tokens</Text> : null}
+          {statsTotalTokens > 0 ? <Text style={{ color: t.tx3, fontSize: 11, paddingHorizontal: 2 }} numberOfLines={1}>本轮 {formatTokens(statsTotalTokens)} tokens</Text> : null}
           {(ctxSize > 0 || modelMaxTokens) ? <ContextChip used={ctxUsed} size={ctxSize || modelMaxTokens || 0} t={t} /> : null}
         </ScrollView>
 
@@ -734,7 +711,6 @@ export function TaskConversationPanel({
         )}
       </View>
 
-      <SkillSheet visible={skillPickerOpen} commands={availableSkills} onPick={pickSkill} onClose={() => setSkillPickerOpen(false)} />
       <PickerSheet
         visible={modelPickerOpen}
         title="切换模型（下一轮生效）"

@@ -10,6 +10,15 @@ import type { UserTaskDetail } from '@/api/task';
 export interface TaskRuntimeState {
   hasRuntime: boolean;
   preparing: boolean;
+  /**
+   * 工作区（文件/端口/终端）可用了：有句柄 **且** 准备已结束。
+   *
+   * 光看 ``hasRuntime`` 不够——``node_session_id`` 是派发 ack 一回来就写上的，
+   * 那时 clone / worktree add / 起运行时都还没跑完，节点的文件服务尚未注册。
+   * 此时点「工作区文件」会 502（`has no "files" service to proxy`）。与 Web
+   * task-detail 的 ``workspaceReady`` 同一口径。
+   */
+  workspaceReady: boolean;
   canInteract: boolean;
   /** 兼容旧调用方：恢复不再需要独立 start 按钮，始终为 false。 */
   canStart: boolean;
@@ -36,6 +45,8 @@ export function describeTaskRuntimeState(task: UserTaskDetail): TaskRuntimeState
   const canStart = false;
   const canRestartAfterError = false;
   const runtimeActive = hasRuntime;
+  // 文件/端口/终端要等准备结束（文件服务那时才注册），否则点了就是 502。
+  const workspaceReady = hasRuntime && !preparing;
 
   let placeholder: string;
   if (preparing) {
@@ -96,5 +107,5 @@ export function describeTaskRuntimeState(task: UserTaskDetail): TaskRuntimeState
     blocked = { title: '任务还没开始', reason: '发送第一条消息即可开始运行。' };
   }
 
-  return { hasRuntime, preparing, canInteract, canStart, runtimeActive, dispatchFailed, canRestartAfterError, placeholder, blocked };
+  return { hasRuntime, preparing, workspaceReady, canInteract, canStart, runtimeActive, dispatchFailed, canRestartAfterError, placeholder, blocked };
 }

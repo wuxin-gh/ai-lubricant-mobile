@@ -18,17 +18,8 @@ import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-nativ
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { listNodes, listProjects } from '@/api/client';
 import type { Node, Project } from '@/api/types';
-import { listAvailableMcp, listRuntimeModelOptions, type AvailableMcpItem } from '@/api/agent';
-import {
-  listEffectiveResources,
-  listMcpAuthorizationOptions,
-  listProjectPrompts,
-  listReferencesV2,
-  type McpAuthorizationResource,
-  type ProjectPrompt,
-  type ResourceReference,
-  type ResourceReferenceV2,
-} from '@/api/mcpCenter';
+import { listRuntimeModelOptions } from '@/api/agent';
+import { listProjectPrompts, type ProjectPrompt } from '@/api/mcpCenter';
 import { createEnvironment, getEnvironment, listEnvironments, type TaskEnvironment } from '@/api/environment';
 import { getSystemEnv } from '@/api/systemEnv';
 import {
@@ -41,23 +32,15 @@ import { Collapsible, LabeledInput, SearchableSelect, Segmented, type Searchable
 import { Icons } from '@/components/Icons';
 import { GlassNav, LoadingView, PrimaryButton, Toast } from '@/components/ui';
 import { nodeModeOptions, nodeSystemEnvAllowed, nodeUnusableReason } from '@/features/task/nodeHealth';
-import { EnvResourcePanel, type ResourceKind } from '@/features/task/EnvResourcePanel';
-import { McpGrantPicker, type PickerParamKind } from '@/features/task/McpGrantPicker';
 import { NodePickerSheet } from '@/features/task/NodePickerSheet';
-import { ResourceAddSheet } from '@/features/task/ResourceAddSheet';
 import {
   buildCreateTaskPayload,
   buildEnvironmentEntries,
   DEFAULT_SELECTION_STRATEGY,
   defaultDraft,
-  toResourceItems,
   validateDraft,
-  type ConfigEntry,
   type CreateTaskDraft,
   type EnvTier,
-  type PickerResource,
-  type ReferenceLike,
-  type ResourceItem,
 } from '@/features/task/taskCreateModel';
 import { spacing, useTheme } from '@/theme';
 
@@ -144,13 +127,6 @@ export default function NewTaskScreen() {
   const [envs, setEnvs] = useState<TaskEnvironment[]>([]);
   const [envResources, setEnvResources] = useState<{ kind: 'skill' | 'mcp' | 'plugin'; resource_id: string; name: string; version: string; state?: 'installed' | 'pending' | 'config' }[]>([]);
   const [systemResources, setSystemResources] = useState<Record<string, { name: string; version: string; description: string; readers: string[]; platform_managed: boolean }[]> | null>(null);
-  const [authorizedSkills, setAuthorizedSkills] = useState<ReferenceLike[]>([]);
-  const [authorizedPlugins, setAuthorizedPlugins] = useState<ReferenceLike[]>([]);
-  const [authorizedMcps, setAuthorizedMcps] = useState<ReferenceLike[]>([]);
-  const [mcpPickerResources, setMcpPickerResources] = useState<PickerResource[]>([]);
-  const [mcpParamKinds, setMcpParamKinds] = useState<PickerParamKind[]>([]);
-  const [envResourceKind, setEnvResourceKind] = useState<ResourceKind>('skill');
-  const [addKind, setAddKind] = useState<ResourceKind | null>(null);
   const [newEnvOpen, setNewEnvOpen] = useState(false);
   const [newEnvName, setNewEnvName] = useState('');
 
@@ -180,51 +156,17 @@ export default function NewTaskScreen() {
   useEffect(() => {
     void (async () => {
       try {
-        const [nodeRows, keyRows, projectResult, promptRows, skillRows, pluginRows, mcpRows, v2Skills, v2Plugins, authOptions] = await Promise.all([
+        const [nodeRows, keyRows, projectResult, promptRows] = await Promise.all([
           listNodes(),
           listParentKeys(),
           listProjects({ page_size: 100 }),
           listProjectPrompts().catch(() => [] as ProjectPrompt[]),
-          listEffectiveResources('skill').catch(() => [] as ResourceReference[]),
-          listEffectiveResources('plugin').catch(() => [] as ResourceReference[]),
-          listEffectiveResources('mcp').catch(() => [] as ResourceReference[]),
-          listReferencesV2('skill').catch(() => []),
-          listReferencesV2('plugin').catch(() => []),
-          listMcpAuthorizationOptions().catch(() => ({ resources: [] as McpAuthorizationResource[], param_kinds: [] })),
         ]);
         const usableKeys = keyRows.filter((key) => !key.disabled);
         setNodes(nodeRows);
         setParentKeys(usableKeys);
         setProjects(projectResult.projects);
         setPrompts(promptRows.filter((p) => p.enabled !== false));
-        // 候选 = 授权可见的旧表引用 + 新表池引用映射行（MCP 不并新表：池引用没有
-        // 归属服务，选了也派发不了，服务端 normalize_mcp_bindings 会拒）。
-        setAuthorizedSkills([...skillRows, ...v2Skills.map(v2ToReferenceLike)]);
-        setAuthorizedPlugins([...pluginRows, ...v2Plugins.map(v2ToReferenceLike)]);
-        setAuthorizedMcps(mcpRows);
-        setMcpPickerResources([
-          ...authOptions.resources.filter((r) => r.resource_kind === 'service').map((r): PickerResource => ({
-            resource_kind: r.resource_kind,
-            resource_id: r.resource_id,
-            resource_type: r.resource_type,
-            name: r.name,
-            description: r.description,
-            tool_count: r.tool_count,
-            kind: r.kind,
-            stdio: r.stdio,
-            required_param: r.required_param,
-            source: r.source,
-            children: r.children,
-          })),
-          ...authOptions.resources.filter((r) => r.resource_kind === 'builtin_resource').map((r): PickerResource => ({
-            resource_kind: r.resource_kind,
-            resource_id: r.resource_id,
-            resource_type: r.resource_type,
-            name: r.name,
-            children: [],
-          })),
-        ]);
-        setMcpParamKinds(authOptions.param_kinds || []);
         setDraft((cur) => ({
           ...cur,
           nodeId: cur.nodeId || (nodeRows.find((n) => !nodeUnusableReason(n, cur.provider))?.node_id ?? ''),
@@ -237,31 +179,6 @@ export default function NewTaskScreen() {
         setLoading(false);
       }
     })();
-  }, []);
-
-  // 内置服务型 MCP（cdp-bridge / 邮箱 / 设备控制）：作为可直接挂载的服务并入候选。
-  useEffect(() => {
-    void listAvailableMcp().then(({ builtin, admin, upstream }) => {
-      const rows: AvailableMcpItem[] = [...builtin, ...admin, ...upstream];
-      if (!rows.length) return;
-      setMcpPickerResources((cur) => {
-        const known = new Set(cur.filter((r) => r.resource_kind === 'service').map((r) => String(r.resource_id)));
-        const additions: PickerResource[] = rows
-          .filter((row) => !known.has(String(row.id)))
-          .map((row) => ({
-            resource_kind: 'service',
-            resource_id: row.id,
-            resource_type: 'service',
-            name: row.display_name || row.name,
-            description: row.description,
-            tool_count: row.tool_count,
-            kind: row.kind,
-            stdio: row.kind === 'stdio',
-            source: row.source,
-          }));
-        return additions.length ? [...cur, ...additions] : cur;
-      });
-    }).catch(() => undefined);
   }, []);
 
   // 换节点：重取该节点的共用环境（环境归属节点，跨节点不通用），并把不再合法的
@@ -344,40 +261,18 @@ export default function NewTaskScreen() {
     }));
   }, [selectedProject?.repo_url, selectedProject?.git_identity_id]);
 
-  // ── 派生：环境资源卡片 ────────────────────────────────────────────────────
-  // 依赖必须**逐字段**列出，不能传整个 draft：下面那个「补勾选」effect 以
-  // environmentEntries 的身份变化为触发条件，若这里跟着 draft 每次变更换新对象，
-  // 用户取消勾选后随便改个字段（比如打字）就会把它重新勾上。
-  const { envMode, provider: draftProvider, selectedSkills, selectedPlugins, selectedMcps } = draft;
+  // ── 派生：环境资源清单（仅供 active_* 子集计算，无任务级资源管理 UI）────────
+  // 资源归环境：创建任务不再挑技能/插件/MCP，也不再有「激活子集」勾选面板；
+  // 环境资源由 _sync_environment_for_dispatch 按期望态全量生效（对齐 Web）。
+  const { envMode, provider: draftProvider } = draft;
   const environmentEntries = useMemo(() => buildEnvironmentEntries(
-    { envMode, provider: draftProvider, selectedSkills, selectedPlugins, selectedMcps },
-    {
-      allSkillItems: toResourceItems(authorizedSkills),
-      allPluginItems: toResourceItems(authorizedPlugins),
-      allMcpItems: toResourceItems(authorizedMcps),
-      envResources,
-      systemResources,
-    },
-  ), [
-    envMode, draftProvider, selectedSkills, selectedPlugins, selectedMcps,
-    authorizedSkills, authorizedPlugins, authorizedMcps, envResources, systemResources,
-  ]);
+    { envMode, provider: draftProvider },
+    { envResources, systemResources },
+  ), [envMode, draftProvider, envResources, systemResources]);
 
-  // 勾选状态：隔离档的展示集就是已添加集，全勾；shared/system 默认全勾（= 全激活，
-  // 用户取消的保持不动）。换环境/新增资源时把新出现的补进勾选集合。
-  const activeResources = useMemo<Record<ResourceKind, Set<string>>>(() => {
-    if (draft.envMode === 'isolated') {
-      return {
-        skill: new Set(environmentEntries.skill.map((i) => String(i.id))),
-        plugin: new Set(environmentEntries.plugin.map((i) => String(i.id))),
-        mcp: new Set(environmentEntries.mcp.map((i) => String(i.id))),
-      };
-    }
-    return draft.activeResources;
-  }, [draft.envMode, draft.activeResources, environmentEntries]);
-
+  // 换环境/新增资源时把环境清单补进勾选集合（恒全勾 = 不收窄 = 不发 active_*）。
+  // 保留这条只为让 buildCreateTaskPayload 的 activeNames 恒返回 undefined。
   useEffect(() => {
-    if (draft.envMode === 'isolated') return;
     setDraft((cur) => {
       const next = {
         skill: new Set(cur.activeResources.skill),
@@ -392,38 +287,7 @@ export default function NewTaskScreen() {
       }
       return changed ? { ...cur, activeResources: next } : cur;
     });
-  }, [environmentEntries, draft.envMode]);
-
-  const toggleActive = useCallback((kind: ResourceKind, id: string) => {
-    setDraft((cur) => {
-      const next = new Set(cur.activeResources[kind]);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return { ...cur, activeResources: { ...cur.activeResources, [kind]: next } };
-    });
-  }, []);
-
-  /** 隔离档添加资源：展开出的条目进任务级 selected*。 */
-  const addTaskResources = useCallback((kind: ResourceKind, items: ResourceItem[]) => {
-    setDraft((cur) => {
-      const key = kind === 'skill' ? 'selectedSkills' : kind === 'plugin' ? 'selectedPlugins' : 'selectedMcps';
-      const existing = cur[key] as ConfigEntry[];
-      let next = existing;
-      for (const item of items) {
-        const id = String(item.id);
-        if (!next.some((e) => String(e.id) === id)) next = [...next, { ...item, id }];
-      }
-      return next === existing ? cur : { ...cur, [key]: next };
-    });
-    flash(`已添加 ${items.length} 项（本次任务）`);
-  }, [flash]);
-
-  const removeTaskResource = useCallback((kind: ResourceKind, item: ResourceItem) => {
-    setDraft((cur) => {
-      const key = kind === 'skill' ? 'selectedSkills' : kind === 'plugin' ? 'selectedPlugins' : 'selectedMcps';
-      const id = String(item.id);
-      return { ...cur, [key]: (cur[key] as ConfigEntry[]).filter((e) => String(e.id) !== id) };
-    });
-  }, []);
+  }, [environmentEntries]);
 
   // ── 提交 ──────────────────────────────────────────────────────────────────
   const submit = async () => {
@@ -433,7 +297,6 @@ export default function NewTaskScreen() {
     try {
       const task = await createUserTask(buildCreateTaskPayload(draft, {
         environmentEntries,
-        mcpPickerResources,
       }));
       // 创建接口只等同步校验/落库，节点在后台 clone/装资源/起 runtime。直接进详情页
       // 看「准备中」步骤，避免「已开始运行」的弹窗误导。
@@ -561,42 +424,21 @@ export default function NewTaskScreen() {
               </>
             ) : null}
 
-            {/* 环境资源：三档语义不同，提示文案随之变化。 */}
-            {draft.envMode === 'isolated' ? (
-              <EnvResourcePanel
-                entries={environmentEntries}
-                active={activeResources}
-                kind={envResourceKind}
-                onKindChange={setEnvResourceKind}
-                onToggle={() => undefined}
-                selectable={false}
-                emptyText="本次任务还没有附加资源，点「添加」从资源中心选。"
-                addLabel="添加"
-                onAdd={() => setAddKind(envResourceKind)}
-                onRemove={(item) => removeTaskResource(envResourceKind, item)}
-                hint="隔离档：勾选的资源会装进本次任务的一次性环境，任务结束后不保留。"
-              />
-            ) : draft.envMode === 'shared' && !draft.envId ? (
+            {/* 资源归环境：创建任务不再挑选/管理技能/插件/MCP。环境的资源配置在
+                环境页维护；派发时由后端按环境期望态全量生效。选了环境后这里只
+                给一句说明，避免「明明该在环境里配却在任务建」的误导。 */}
+            {draft.envMode === 'shared' && !draft.envId ? (
               <Text style={{ color: t.tx3, fontSize: 12, textAlign: 'center', paddingVertical: 16 }}>
-                选择一个共用环境后展示其资源配置。
+                选择一个共用环境后查看其资源。
               </Text>
             ) : draft.envMode === 'system' && !systemEnvAllowed ? (
               <Text style={{ color: t.tx3, fontSize: 12, textAlign: 'center', paddingVertical: 16 }}>
                 系统内置档用节点操作者的本机 HOME，请换一个已开启该模式的节点。
               </Text>
             ) : (
-              <EnvResourcePanel
-                entries={environmentEntries}
-                active={activeResources}
-                kind={envResourceKind}
-                onKindChange={setEnvResourceKind}
-                onToggle={(id) => toggleActive(envResourceKind, id)}
-                selectable
-                emptyText={draft.envMode === 'shared' ? '该环境还没有配置资源。' : '该节点本机还没有可用的资源。'}
-                hint={draft.envMode === 'shared'
-                  ? '取消勾选 = 本次任务不启用它（环境里的文件不动，其他任务不受影响）。'
-                  : '取消勾选 = 本次任务不启用它（不写操作者的本机配置）。'}
-              />
+              <Text style={{ color: t.tx3, fontSize: 11.5, textAlign: 'center', paddingVertical: 14 }}>
+                资源在环境里管理，创建任务时无需选择。
+              </Text>
             )}
           </>
         ) : (
@@ -673,15 +515,7 @@ export default function NewTaskScreen() {
               </View>
             </View>
 
-            {/* 工具（MCP）：所有档位都下发。 */}
-            <View style={{ borderRadius: 16, backgroundColor: t.bg2, padding: 13, ...t.shCard }}>
-              <McpGrantPicker
-                grants={draft.mcpGrantDraft}
-                onChange={(grants) => patch({ mcpGrantDraft: grants })}
-                resources={mcpPickerResources}
-                paramKinds={mcpParamKinds}
-              />
-            </View>
+            {/* MCP 归环境管（任务不携带 mcp_config）；环境的 MCP 配置在环境页维护。 */}
 
             {row('项目提示词', prompts.find((p) => p.id === draft.promptId)?.name || '不使用', () => setPicker('prompt'),
               '提示词内容会拼在任务正文前面，仅创建时生效。')}
@@ -834,16 +668,6 @@ export default function NewTaskScreen() {
         onClose={() => setPicker(null)}
       />
 
-      {addKind ? (
-        <ResourceAddSheet
-          visible
-          title={`添加${addKind === 'skill' ? '技能' : addKind === 'plugin' ? '插件' : ' MCP'}`}
-          rows={addKind === 'skill' ? authorizedSkills : addKind === 'plugin' ? authorizedPlugins : authorizedMcps}
-          onPick={(items) => addTaskResources(addKind, items)}
-          onClose={() => setAddKind(null)}
-        />
-      ) : null}
-
       {/* 新建共用环境 */}
       {newEnvOpen ? (
         <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, justifyContent: 'center', padding: spacing.pad, backgroundColor: 'rgba(0,0,0,0.42)' }}>
@@ -881,22 +705,4 @@ export default function NewTaskScreen() {
       ) : null}
     </View>
   );
-}
-
-/** 新表池引用行 → 选择器用的引用形状（market_id 打 ``v2:`` 前缀作标记）。 */
-function v2ToReferenceLike(row: ResourceReferenceV2): ReferenceLike {
-  const res = row.resource;
-  const isCollection = (res.resource_type === 'skills' || res.resource_type === 'plugin')
-    && Array.isArray(res.resource_data?.entries) && res.resource_data.entries.length > 0;
-  return {
-    id: String(row.id),
-    name: res.name,
-    display_name: row.display_name || res.display_name || res.name,
-    version: row.version || res.version,
-    description: row.description || res.description,
-    market_id: `v2:${row.id}`,
-    manifest: isCollection
-      ? { type: 'plugin', entries: res.resource_data.entries }
-      : {},
-  };
 }

@@ -1,31 +1,23 @@
 /**
- * 创建任务纯函数：三档环境语义、资源绑定归并、MCP grants 合成、子 Key 收窄。
+ * 创建任务纯函数：三档环境语义、激活子集、子 Key 收窄。
  *
- * 这些是手机端创建链路最容易做错的地方（尤其是「全勾 = 不发 active_*」与
- * 「isolated 走 extra.*_ids 而 shared/system 走 active_*」两条），全部在此锁死。
+ * 资源归环境（用户口径）：任务不携带技能/插件/MCP 绑定——resourceBindings/
+ * mcpBindings/grantDraftToPayload 及其测试随实现一起删除。这里锁死剩下的：
+ * 意图映射、active_* 全勾省略、env_mode 分流、Key 收窄参数。
  */
 import {
   buildEnvironmentEntries,
-  collectionEntryNames,
-  toResourceItems,
   buildCreateTaskPayload,
   buildRateLimitPayload,
   defaultDraft,
-  grantDraftToPayload,
-  mcpBindings,
   resolveTaskIntent,
-  resourceBindings,
   validateDraft,
   type BuildPayloadContext,
-  type ConfigEntry,
   type CreateTaskDraft,
-  type PickerGrant,
-  type PickerResource,
 } from '../taskCreateModel';
 
 const ctx = (over: Partial<BuildPayloadContext> = {}): BuildPayloadContext => ({
   environmentEntries: { skill: [], plugin: [], mcp: [] },
-  mcpPickerResources: [],
   ...over,
 });
 
@@ -45,79 +37,6 @@ describe('resolveTaskIntent', () => {
       .toEqual({ taskType: 'develop', taskRole: 'fix', subType: 'fix_bug' });
     expect(resolveTaskIntent('fix', 'requirement'))
       .toEqual({ taskType: 'develop', taskRole: 'develop', subType: 'execute_task' });
-  });
-});
-
-describe('resourceBindings', () => {
-  it('groups collection children into one binding with entries', () => {
-    const entries: ConfigEntry[] = [
-      { id: 'v2:ref-1::pdf', reference_id: 'ref-1', resource_entry: 'pdf' },
-      { id: 'v2:ref-1::slides', reference_id: 'ref-1', resource_entry: 'slides' },
-    ];
-    expect(resourceBindings(entries)).toEqual([{ reference_id: 'ref-1', entries: ['pdf', 'slides'] }]);
-  });
-
-  it('keeps a plain v2 reference as {reference_id} with no entries', () => {
-    expect(resourceBindings([{ id: 'v2:ref-2', reference_id: 'ref-2' }]))
-      .toEqual([{ reference_id: 'ref-2' }]);
-  });
-
-  it('keeps legacy rows on {resource_id} and groups their children', () => {
-    const entries: ConfigEntry[] = [
-      { id: 'legacy-1', resource_id: 'legacy-1', resource_entry: 'a' },
-      { id: 'legacy-1', resource_id: 'legacy-1', resource_entry: 'b' },
-      { id: 'legacy-2' },
-    ];
-    expect(resourceBindings(entries)).toEqual([
-      { resource_id: 'legacy-1', entries: ['a', 'b'] },
-      { resource_id: 'legacy-2' },
-    ]);
-  });
-
-  it('drops entries with no usable id', () => {
-    expect(resourceBindings([{ name: '' }, {}])).toEqual([]);
-  });
-});
-
-describe('mcpBindings', () => {
-  it('splits service instances from team references', () => {
-    expect(mcpBindings([
-      { id: 'service:12' },
-      { id: 'ref-uuid' },
-      { id: 'service:not-a-number' },
-    ])).toEqual([{ service_id: 12 }, { resource_id: 'ref-uuid' }]);
-  });
-});
-
-describe('grantDraftToPayload', () => {
-  const resources: PickerResource[] = [
-    { resource_kind: 'service', resource_id: 5, resource_type: 'service', name: 'cdp', required_param: 'cdp_client_id' },
-    { resource_kind: 'service', resource_id: 6, resource_type: 'service', name: 'mail' },
-    { resource_kind: 'builtin_resource', resource_id: 91, resource_type: 'cdp_client', name: 'browser-1' },
-  ];
-
-  it('emits {service_id} for service rows', () => {
-    const grants: PickerGrant[] = [{ grant_key: 'service', grant_value: '5' }];
-    expect(grantDraftToPayload(grants, resources)).toEqual([{ service_id: 5 }]);
-  });
-
-  it('folds param rows onto their owning service as param_key/param_values', () => {
-    const grants: PickerGrant[] = [
-      { grant_key: 'service', grant_value: '5' },
-      { grant_key: 'cdp_client_id', grant_value: '91' },
-      { grant_key: 'cdp_client_id', grant_value: '92' },
-    ];
-    expect(grantDraftToPayload(grants, resources)).toEqual([
-      { service_id: 5, param_key: 'cdp_client_id', param_values: ['91', '92'] },
-    ]);
-  });
-
-  it('drops orphan param rows whose owning service was not selected', () => {
-    const grants: PickerGrant[] = [
-      { grant_key: 'service', grant_value: '6' },
-      { grant_key: 'cdp_client_id', grant_value: '91' },
-    ];
-    expect(grantDraftToPayload(grants, resources)).toEqual([{ service_id: 6 }]);
   });
 });
 
@@ -165,22 +84,16 @@ describe('validateDraft', () => {
 });
 
 describe('buildCreateTaskPayload — isolated tier', () => {
-  it('omits env_mode and sends task-level resource bindings via extra', () => {
-    const payload = buildCreateTaskPayload(draft({
-      envMode: 'isolated',
-      selectedSkills: [{ id: 'v2:ref-1::pdf', reference_id: 'ref-1', resource_entry: 'pdf' }],
-      selectedPlugins: [{ id: 'pl-1', resource_id: 'pl-1' }],
-      selectedMcps: [{ id: 'service:9' }],
-    }), ctx());
+  it('omits env_mode and carries NO task-level resource fields', () => {
+    const payload = buildCreateTaskPayload(draft({ envMode: 'isolated' }), ctx());
 
     expect(payload.env_mode).toBeUndefined();
     expect(payload.env_id).toBeUndefined();
     expect(payload.active_skills).toBeUndefined();
-    expect(payload.extra).toEqual({
-      skill_ids: [{ reference_id: 'ref-1', entries: ['pdf'] }],
-      plugin_ids: [{ resource_id: 'pl-1' }],
-    });
-    expect(payload.mcp_config).toEqual([{ service_id: 9 }]);
+    expect(payload.extra).toBeUndefined();
+    expect((payload as Record<string, unknown>).mcp_config).toBeUndefined();
+    expect((payload as Record<string, unknown>).skill_ids).toBeUndefined();
+    expect((payload as Record<string, unknown>).plugin_ids).toBeUndefined();
   });
 
   it('omits extra entirely when nothing is selected', () => {
@@ -198,18 +111,17 @@ describe('buildCreateTaskPayload — shared tier', () => {
     mcp: [{ id: 'mcp-ref-1', name: 'team-mcp' }],
   };
 
-  it('sends env_mode/env_id and NO task-level ids', () => {
+  it('sends env_mode/env_id and NO task-level resource fields', () => {
     const payload = buildCreateTaskPayload(draft({
       envMode: 'shared',
       envId: 'env-1',
       envName: '我的环境',
-      selectedSkills: [{ id: 'should-be-ignored' }],
     }), ctx({ environmentEntries: envEntries }));
 
     expect(payload.env_mode).toBe('shared');
     expect(payload.env_id).toBe('env-1');
     expect(payload.env_name).toBe('我的环境');
-    expect(payload.extra?.skill_ids).toBeUndefined();
+    expect(payload.extra).toBeUndefined();
   });
 
   it('omits active_skills when EVERY env skill is checked (= activate all)', () => {
@@ -239,14 +151,14 @@ describe('buildCreateTaskPayload — shared tier', () => {
     expect(payload.active_plugins).toBeUndefined();
   });
 
-  it('sends checked env MCPs as {resource_id} references', () => {
+  it('never emits mcp_config — environment MCPs ride the dispatch-time grant projection', () => {
     const payload = buildCreateTaskPayload(draft({
       envMode: 'shared',
       envId: 'env-1',
       activeResources: { skill: new Set(), plugin: new Set(), mcp: new Set(['mcp-ref-1']) },
     }), ctx({ environmentEntries: envEntries }));
 
-    expect(payload.mcp_config).toEqual([{ resource_id: 'mcp-ref-1' }]);
+    expect((payload as Record<string, unknown>).mcp_config).toBeUndefined();
   });
 
   it('never emits active_* when the env has no entries of that kind', () => {
@@ -257,7 +169,7 @@ describe('buildCreateTaskPayload — shared tier', () => {
 });
 
 describe('buildCreateTaskPayload — system tier', () => {
-  it('sends env_mode=system with the activation subset and no env MCP refs', () => {
+  it('sends env_mode=system with the activation subset and no MCP fields', () => {
     const payload = buildCreateTaskPayload(draft({
       envMode: 'system',
       systemEnvAllowed: true,
@@ -277,8 +189,7 @@ describe('buildCreateTaskPayload — system tier', () => {
     expect(payload.env_mode).toBe('system');
     expect(payload.env_id).toBeUndefined();
     expect(payload.active_skills).toEqual(['b']);
-    // 系统档不下发环境 MCP 引用：平台不写操作者本机配置，本机已有的自动生效。
-    expect(payload.mcp_config).toBeUndefined();
+    expect((payload as Record<string, unknown>).mcp_config).toBeUndefined();
   });
 });
 
@@ -369,72 +280,8 @@ describe('buildCreateTaskPayload — optional knobs', () => {
   });
 });
 
-describe('collectionEntryNames', () => {
-  it('returns the sub-skill names for a skills/plugin container', () => {
-    expect(collectionEntryNames({
-      id: 'r1', name: 'pack',
-      manifest: { type: 'plugin', entries: [{ name: 'pdf' }, { name: ' ' }, { name: 'slides' }] },
-    })).toEqual(['pdf', 'slides']);
-  });
-
-  it('returns null for a plain resource or an empty container', () => {
-    expect(collectionEntryNames({ id: 'r1', name: 'x' })).toBeNull();
-    expect(collectionEntryNames({ id: 'r1', name: 'x', manifest: { type: 'skill' } })).toBeNull();
-    expect(collectionEntryNames({ id: 'r1', name: 'x', manifest: { type: 'plugin', entries: [] } })).toBeNull();
-  });
-});
-
-describe('toResourceItems', () => {
-  it('expands a v2 collection into sub-skill items bound by reference_id', () => {
-    const items = toResourceItems([{
-      id: 'ref-1', name: 'pack', market_id: 'v2:ref-1',
-      manifest: { type: 'plugin', entries: [{ name: 'pdf', description: 'PDF 处理' }] },
-    }]);
-    expect(items).toEqual([{
-      id: 'v2:ref-1::pdf',
-      name: 'pdf',
-      display_name: 'pack/pdf',
-      description: 'PDF 处理',
-      reference_id: 'ref-1',
-      resource_entry: 'pdf',
-      __badge: '插件 · pack',
-    }]);
-  });
-
-  it('expands a legacy collection into items bound by resource_id', () => {
-    const items = toResourceItems([{
-      id: 'legacy-1', name: 'legacy-pack',
-      manifest: { type: 'skills', entries: [{ name: 'a' }] },
-    }]);
-    expect(items[0]).toMatchObject({ id: 'legacy-1::a', resource_id: 'legacy-1', resource_entry: 'a' });
-  });
-
-  it('maps a plain v2 reference to a single item', () => {
-    expect(toResourceItems([{ id: 'ref-2', name: 'solo', market_id: 'v2:ref-2' }]))
-      .toEqual([{ id: 'v2:ref-2', name: 'solo', display_name: 'solo', description: undefined, reference_id: 'ref-2' }]);
-  });
-
-  it('maps a plain legacy reference with its version badge text', () => {
-    expect(toResourceItems([{ id: 'legacy-2', name: 'solo', version: '1.2' }]))
-      .toEqual([{ id: 'legacy-2', name: 'solo', display_name: 'solo', description: 'v1.2', resource_id: 'legacy-2' }]);
-  });
-
-  it('round-trips: expansion then binding gives back one entry-filtered binding', () => {
-    const items = toResourceItems([{
-      id: 'ref-1', name: 'pack', market_id: 'v2:ref-1',
-      manifest: { type: 'plugin', entries: [{ name: 'pdf' }, { name: 'slides' }] },
-    }]);
-    // 只勾 pdf 一个子技能。
-    expect(resourceBindings(items.filter((i) => i.resource_entry === 'pdf')))
-      .toEqual([{ reference_id: 'ref-1', entries: ['pdf'] }]);
-  });
-});
-
 describe('buildEnvironmentEntries', () => {
   const sources = {
-    allSkillItems: [{ id: 's1', name: 's-one' }, { id: 's2', name: 's-two' }],
-    allPluginItems: [{ id: 'p1', name: 'p-one' }],
-    allMcpItems: [{ id: 'm1', name: 'm-one' }],
     envResources: [
       { kind: 'skill' as const, resource_id: 'es1', name: 'env-skill', version: '2', state: 'installed' as const },
       { kind: 'mcp' as const, resource_id: 'em1', name: 'env-mcp', version: '', state: 'pending' as const },
@@ -449,15 +296,6 @@ describe('buildEnvironmentEntries', () => {
       mcp: [],
     },
   };
-
-  it('isolated: shows only the task-level selection', () => {
-    const entries = buildEnvironmentEntries(
-      defaultDraft({ envMode: 'isolated', selectedSkills: [{ id: 's2' }] }),
-      sources,
-    );
-    expect(entries.skill.map((i) => i.id)).toEqual(['s2']);
-    expect(entries.plugin).toEqual([]);
-  });
 
   it('shared: maps the environment resources with state badges', () => {
     const entries = buildEnvironmentEntries(defaultDraft({ envMode: 'shared' }), sources);
@@ -482,20 +320,18 @@ describe('buildEnvironmentEntries', () => {
   });
 });
 
-describe('buildEnvironmentEntries — reference stability contract', () => {
+describe('buildEnvironmentEntries — purity contract', () => {
   // 调用方（new-task 向导）以本函数的返回身份变化为「补勾选」的触发条件。
   // 若它对同一批输入返回新数组，用户取消勾选后随便改个字段就会被重新勾上。
   it('is a pure function of the listed inputs (same inputs -> same shape)', () => {
-    const input = { envMode: 'shared' as const, provider: 'claude', selectedSkills: [], selectedPlugins: [], selectedMcps: [] };
+    const input = { envMode: 'shared' as const, provider: 'claude' };
     const sources = {
-      allSkillItems: [], allPluginItems: [], allMcpItems: [],
       envResources: [{ kind: 'skill' as const, resource_id: 'e1', name: 'x', version: '1', state: 'installed' as const }],
       systemResources: null,
     };
     const first = buildEnvironmentEntries(input, sources);
     const second = buildEnvironmentEntries({ ...input }, sources);
     expect(second).toEqual(first);
-    // 且只读切片里的字段：传一个不含其他 draft 字段的对象也不报错（类型即契约）。
     expect(first.skill.map((i) => i.id)).toEqual(['e1']);
   });
 });

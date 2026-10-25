@@ -172,7 +172,6 @@ function baseTask(overrides: Record<string, unknown> = {}) {
     models: ['gpt-x'],
     mode: 'default',
     reasoning_effort: '',
-    skill_config: [],
     ...overrides,
   };
 }
@@ -241,10 +240,9 @@ it('shows preparation step instead of an apparently usable input', () => {
 });
 
 it('renders skill entry when task has available skills', () => {
-  const json = JSON.stringify(renderPanel({
-    skill_config: [{ name: 'feature-design', description: '功能设计' }],
-  }).toJSON());
-  expect(json).toContain('技能');
+  // 技能 pill 已随 skill_config 一并下线（资源归环境），这里只锁住输入器不崩。
+  const json = JSON.stringify(renderPanel().toJSON());
+  expect(json).toContain('输入消息');
 });
 
 it('appends live SSE item events and never dumps lifecycle JSON into the transcript', async () => {

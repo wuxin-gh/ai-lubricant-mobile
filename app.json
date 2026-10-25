@@ -2,7 +2,7 @@
   "expo": {
     "name": "Ai Lubricant",
     "slug": "ai-lubricant",
-    "version": "260916",
+    "version": "260928",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "scheme": "ailubricant",
@@ -28,7 +28,7 @@
     },
     "android": {
       "package": "com.ailubricant.mobile",
-      "versionCode": 260916,
+      "versionCode": 260928,
       "permissions": [
         "RECORD_AUDIO",
         "REQUEST_INSTALL_PACKAGES",

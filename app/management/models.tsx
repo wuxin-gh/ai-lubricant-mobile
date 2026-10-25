@@ -3,8 +3,9 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 import {
   createAdminModelGroup, deleteAdminModelGroup, deleteAdminModelMetadata,
-  getAdminModelMetadata, getAdminModelRouting,
+  getAdminModelMetadata, getAdminModelRouting, previewAdminGroupEffectiveMetadata,
   updateAdminModelGroup, updateAdminModelMetadata,
+  type GroupEffectiveMetadata, type GroupMetadataMode,
   type ModelMetadataEntry, type ModelMetadataResponse, type ModelMetadataUpdateBody, type ModelRoutingResponse,
 } from '@/api/management';
 import { AdminScreen, AdminSheet, Chip, FilterBar, LabeledInput, SearchableSelect, SectionCard, Segmented, StatCard, SwitchRow } from '@/components/admin-ui';
@@ -15,7 +16,9 @@ const VIEWS = [{ value: 'groups', label: '自定义模型' }, { value: 'metadata
 type ViewMode = (typeof VIEWS)[number]['value'];
 
 interface Scheme { id: string; name: string; models: string[]; provider_whitelist: string[]; provider_blacklist: string[]; is_backup: boolean }
-interface GroupDraft { originalName: string; name: string; remark: string; enabled: boolean; aliases: string[]; response_model: string; metadata_model: string; backup_model_group: string; schemes: Scheme[]; active_scheme: string }
+interface GroupDraft { originalName: string; name: string; remark: string; enabled: boolean; aliases: string[]; response_model: string; metadata_model: string; metadata_mode: GroupMetadataMode; backup_model_group: string; schemes: Scheme[]; active_scheme: string }
+
+const METADATA_AGG_LABELS: Record<'min' | 'max' | 'avg', string> = { max: '最大', min: '最小', avg: '平均' };
 
 export default function ModelsScreen() {
   const t = useTheme();
@@ -27,8 +30,11 @@ export default function ModelsScreen() {
   const [busy, setBusy] = useState(false);
   const [group, setGroup] = useState<GroupDraft | null>(null);
   const [schemeId, setSchemeId] = useState('');
-  const [selecting, setSelecting] = useState<'models' | 'allow' | 'deny' | null>(null);
+  const [selecting, setSelecting] = useState<'models' | 'allow' | 'deny' | 'meta' | null>(null);
   const [metaEdit, setMetaEdit] = useState<{ id: string; data?: ModelMetadataEntry } | null>(null);
+  // 「模型元数据」查看弹框：按当前草稿算出的对外生效值。
+  const [effective, setEffective] = useState<{ name: string; data: GroupEffectiveMetadata } | null>(null);
+  const [effectiveLoading, setEffectiveLoading] = useState(false);
   const [fName, setFName] = useState(''); const [fOwned, setFOwned] = useState(''); const [fCtx, setFCtx] = useState(''); const [fMax, setFMax] = useState(''); const [fInput, setFInput] = useState(''); const [fOutput, setFOutput] = useState('');
 
   const load = useCallback(async () => {
@@ -56,12 +62,25 @@ export default function ModelsScreen() {
     const schemes = group.schemes.map(cleanScheme);
     const active = schemes.find((s) => s.id === group.active_scheme) ?? schemes[0];
     if (!active?.models.length) { Alert.alert('启用方案至少需要一个模型'); return; }
-    const payload = { name: group.name.trim(), remark: group.remark.trim(), enabled: group.enabled, aliases: group.aliases, models: active.models, provider_whitelist: active.provider_whitelist, provider_blacklist: active.provider_blacklist, backup_model_group: group.backup_model_group || null, response_model: group.response_model, metadata_model: group.metadata_model || null, schemes, active_scheme: active.id };
+    const payload = { name: group.name.trim(), remark: group.remark.trim(), enabled: group.enabled, aliases: group.aliases, models: active.models, provider_whitelist: active.provider_whitelist, provider_blacklist: active.provider_blacklist, backup_model_group: group.backup_model_group || null, response_model: group.response_model, metadata_model: group.metadata_model || null, metadata_mode: group.metadata_mode, schemes, active_scheme: active.id };
     setBusy(true);
     try { if (group.originalName) await updateAdminModelGroup(group.originalName, payload); else await createAdminModelGroup(payload); setGroup(null); await load(); }
     catch (e) { Alert.alert('保存失败', (e as Error)?.message || '请稍后重试'); }
     finally { setBusy(false); }
   }, [busy, group, load]);
+
+  // 查看当前生效的模型元数据：按草稿（取值模式 + 启用方案成员）现算。
+  const openEffective = useCallback(async (draft: GroupDraft) => {
+    const active = draft.schemes.find((s) => s.id === draft.active_scheme) ?? draft.schemes[0];
+    const members = (active?.models ?? []).map((m) => m.trim()).filter(Boolean);
+    if (!members.length) { Alert.alert('暂无成员模型', '启用方案至少需要一个模型才能计算生效元数据'); return; }
+    setEffectiveLoading(true);
+    try {
+      const data = await previewAdminGroupEffectiveMetadata({ name: draft.name.trim(), models: members, metadata_model: draft.metadata_model.trim(), metadata_mode: draft.metadata_mode });
+      setEffective({ name: draft.remark || draft.name || '（未命名）', data });
+    } catch (e) { Alert.alert('获取失败', (e as Error)?.message || '请稍后重试'); }
+    finally { setEffectiveLoading(false); }
+  }, []);
 
   const removeGroup = (name: string) => Alert.alert('删除自定义模型', `确定删除“${name}”？`, [{ text: '取消', style: 'cancel' }, { text: '删除', style: 'destructive', onPress: () => void deleteAdminModelGroup(name).then(load).catch((e) => Alert.alert('删除失败', (e as Error)?.message || '请稍后重试')) }]);
 
@@ -83,7 +102,9 @@ export default function ModelsScreen() {
 
     <AdminSheet visible={!!group} title={group?.originalName ? '编辑自定义模型' : '新增自定义模型'} onClose={() => setGroup(null)} submitLabel={busy ? '保存中…' : '保存'} submitting={busy} onSubmit={saveGroup}>{group && activeScheme ? <>
       <LabeledInput label="自定义模型 ID" value={group.name} onChangeText={(v) => patchGroup({ name: v })} placeholder="如 coding-best" /><LabeledInput label="显示备注" value={group.remark} onChangeText={(v) => patchGroup({ remark: v })} /><SwitchRow label="启用" value={group.enabled} onValueChange={(v) => patchGroup({ enabled: v })} />
-      <LabeledInput label="别名" value={group.aliases.join(', ')} onChangeText={(v) => patchGroup({ aliases: list(v) })} hint="逗号分隔" /><LabeledInput label="响应模型名" value={group.response_model} onChangeText={(v) => patchGroup({ response_model: v })} /><LabeledInput label="元数据模型" value={group.metadata_model} onChangeText={(v) => patchGroup({ metadata_model: v })} placeholder="留空取成员最小值" />
+      <LabeledInput label="别名" value={group.aliases.join(', ')} onChangeText={(v) => patchGroup({ aliases: list(v) })} hint="逗号分隔" /><LabeledInput label="响应模型名" value={group.response_model} onChangeText={(v) => patchGroup({ response_model: v })} />
+      <SelectRow label="模型元数据" value={metadataSelectLabel(group)} onPress={() => setSelecting('meta')} />
+      <Pressable onPress={() => void openEffective(group)} disabled={effectiveLoading} style={({ pressed }) => [{ height: 42, borderRadius: 12, backgroundColor: t.bg3, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 7 }, (pressed || effectiveLoading) && { opacity: 0.7 }]}><Icons.eye size={16} color={t.acTx} sw={2} /><Text style={{ color: t.acTx, fontWeight: '700' }}>{effectiveLoading ? '计算中…' : '查看当前生效元数据'}</Text></Pressable>
       <Segmented label="当前方案" value={schemeId} options={group.schemes.map((s, i) => ({ value: s.id, label: s.name || `方案 ${i + 1}` }))} onChange={setSchemeId} />
       <View style={{ flexDirection: 'row', gap: 10 }}><Pressable onPress={() => { const id = `s-${Date.now().toString(36)}-${group.schemes.length}`; patchGroup({ schemes: [...group.schemes, { id, name: `方案${group.schemes.length + 1}`, models: [], provider_whitelist: [], provider_blacklist: [], is_backup: true }] }); setSchemeId(id); }} style={{ flex: 1, height: 38, borderRadius: 11, backgroundColor: t.bg3, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: t.tx2, fontWeight: '700' }}>新增方案</Text></Pressable>{group.schemes.length > 1 ? <Pressable onPress={() => { const left = group.schemes.filter((s) => s.id !== activeScheme.id); patchGroup({ schemes: left, active_scheme: group.active_scheme === activeScheme.id ? left[0].id : group.active_scheme }); setSchemeId(left[0].id); }} style={{ flex: 1, height: 38, borderRadius: 11, backgroundColor: t.redGhost, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: t.red, fontWeight: '700' }}>删除方案</Text></Pressable> : null}</View>
       <LabeledInput label="方案名称" value={activeScheme.name} onChangeText={(v) => patchScheme({ name: v })} /><SwitchRow label="设为当前启用方案" value={group.active_scheme === activeScheme.id} onValueChange={(v) => v && patchGroup({ active_scheme: activeScheme.id })} /><SwitchRow label="备用方案" value={activeScheme.is_backup} onValueChange={(v) => patchScheme({ is_backup: v })} />
@@ -93,10 +114,53 @@ export default function ModelsScreen() {
       <Segmented label="备用自定义模型" value={group.backup_model_group} options={[{ value: '', label: '无' }, ...Object.keys(groups).filter((x) => x !== group.originalName).map((x) => ({ value: x, label: x }))]} onChange={(v) => patchGroup({ backup_model_group: v })} />
     </> : null}</AdminSheet>
 
-    <SearchableSelect visible={!!selecting && !!activeScheme} title={selecting === 'models' ? '选择成员模型' : selecting === 'allow' ? '选择渠道标签白名单' : '选择渠道标签黑名单'} options={selecting === 'models' ? modelOptions.map((m) => ({ value: m, label: m })) : providerTags.map((tag) => ({ value: tag, label: tag, sub: `${providers.filter((provider) => (provider.tags ?? []).includes(tag)).length} 个渠道` }))} selected={activeScheme ? (selecting === 'models' ? activeScheme.models : selecting === 'allow' ? activeScheme.provider_whitelist : activeScheme.provider_blacklist) : []} onChange={(values) => { if (selecting === 'models') patchScheme({ models: values }); else if (selecting === 'allow') patchScheme({ provider_whitelist: values }); else patchScheme({ provider_blacklist: values }); }} onClose={() => setSelecting(null)} multiple emptyText={selecting === 'models' ? '暂无可用模型' : activeScheme?.models.length ? '所选模型没有匹配渠道' : '请先选择成员模型'} />
+    <SearchableSelect
+      visible={!!selecting && !!activeScheme}
+      title={selecting === 'models' ? '选择成员模型' : selecting === 'allow' ? '选择渠道标签白名单' : selecting === 'deny' ? '选择渠道标签黑名单' : '选择模型元数据取值'}
+      options={selecting === 'meta' ? [
+        { value: 'max', label: '最大' }, { value: 'min', label: '最小' }, { value: 'avg', label: '平均' },
+        ...modelOptions.map((m) => ({ value: m, label: m })),
+      ] : selecting === 'models' ? modelOptions.map((m) => ({ value: m, label: m })) : providerTags.map((tag) => ({ value: tag, label: tag, sub: `${providers.filter((provider) => (provider.tags ?? []).includes(tag)).length} 个渠道` }))}
+      selected={selecting === 'meta' ? [group ? metadataSelectValue(group) : 'min'] : activeScheme ? (selecting === 'models' ? activeScheme.models : selecting === 'allow' ? activeScheme.provider_whitelist : activeScheme.provider_blacklist) : []}
+      onChange={(values) => { if (selecting === 'meta') setGroup((g) => (g ? applyMetadataSelect(g, values[0] ?? 'min') : g)); else if (selecting === 'models') patchScheme({ models: values }); else if (selecting === 'allow') patchScheme({ provider_whitelist: values }); else patchScheme({ provider_blacklist: values }); }}
+      onClose={() => setSelecting(null)}
+      multiple={selecting !== 'meta'}
+      emptyText={selecting === 'models' ? '暂无可用模型' : selecting === 'meta' ? '暂无真实模型' : activeScheme?.models.length ? '所选模型没有匹配渠道' : '请先选择成员模型'}
+    />
 
     <AdminSheet visible={!!metaEdit} title={`模型元数据 · ${metaEdit?.id || ''}`} onClose={() => setMetaEdit(null)} submitLabel={busy ? '保存中…' : '保存'} submitting={busy} onSubmit={saveMeta}><LabeledInput label="显示名称" value={fName} onChangeText={setFName} /><LabeledInput label="厂商" value={fOwned} onChangeText={setFOwned} /><LabeledInput label="最大上下文" value={fCtx} onChangeText={setFCtx} keyboardType="numeric" /><LabeledInput label="最大输出" value={fMax} onChangeText={setFMax} keyboardType="numeric" /><LabeledInput label="输入模态" value={fInput} onChangeText={setFInput} hint="逗号分隔" /><LabeledInput label="输出模态" value={fOutput} onChangeText={setFOutput} hint="逗号分隔" /></AdminSheet>
+
+    <EffectiveSheet visible={!!effective} name={effective?.name || ''} data={effective?.data || null} onClose={() => setEffective(null)} />
   </>;
+}
+
+// 模型元数据「当前生效值」展示弹层：模式/基准成员 + 关键字段 + 成员明细。
+function EffectiveSheet({ visible, name, data, onClose }: { visible: boolean; name: string; data: GroupEffectiveMetadata | null; onClose: () => void }) {
+  const t = useTheme();
+  if (!visible || !data) return null;
+  const effective = data.effective ?? {};
+  const modeLabel = data.metadata_mode === 'model' ? `指定模型（${data.metadata_model || '—'}）` : METADATA_AGG_LABELS[data.metadata_mode as 'min' | 'max' | 'avg'];
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v.toLocaleString('zh-CN') : '—');
+  const rows: { label: string; value: string }[] = [
+    { label: 'name', value: String(effective.name ?? '—') },
+    { label: 'owned_by', value: String(effective.owned_by ?? '—') },
+    { label: 'max_tokens', value: num(effective.max_tokens) },
+    { label: 'max_context_tokens', value: num(effective.max_context_tokens) },
+    { label: 'input_modalities', value: list(effective.input_modalities).join('、') || '—' },
+    { label: 'function_calling', value: effective.function_calling === true ? '是' : '否' },
+  ];
+  return (
+    <AdminSheet visible={visible} title={`模型元数据当前值 · ${name}`} onClose={onClose}>
+      <Text style={{ color: t.tx2, fontSize: 12.5 }}>
+        取值方式：{modeLabel}{data.metadata_mode === 'model' ? `（指定 ${data.metadata_model || '—'}）` : '（按启用方案成员聚合）'}；基准成员 {data.base_model_id || '—'}。只有 max_tokens / 上下文窗口按模式聚合。
+      </Text>
+      <View style={{ borderRadius: 12, borderWidth: 0.5, borderColor: t.line, overflow: 'hidden' }}>
+        {rows.map((row, i) => <View key={row.label} style={{ flexDirection: 'row', paddingVertical: 9, paddingHorizontal: 12, borderTopWidth: i ? 0.5 : 0, borderColor: t.line }}><Text style={{ width: 150, color: t.tx3, fontSize: 12, fontFamily: 'monospace' }}>{row.label}</Text><Text style={{ flex: 1, color: t.tx, fontSize: 12.5, fontFamily: 'monospace' }}>{row.value}</Text></View>)}
+      </View>
+      <Text style={{ color: t.tx3, fontSize: 11.5, fontWeight: '700', marginTop: 4 }}>参与聚合的成员（{data.members.length}）</Text>
+      {data.members.map((m) => <View key={m.model_id} style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}><Text style={{ flex: 1, color: t.tx, fontSize: 12, fontFamily: 'monospace' }} numberOfLines={1}>{m.model_id}{m.model_id === data.base_model_id ? '（基准）' : ''}</Text><Text style={{ color: t.tx3, fontSize: 11.5, fontFamily: 'monospace' }}>{m.has_metadata ? `out ${num(m.max_tokens)} · ctx ${num(m.max_context_tokens)}` : '无元数据'}</Text></View>)}
+    </AdminSheet>
+  );
 }
 
 function SelectRow({ label, value, onPress }: { label: string; value: string; onPress: () => void }) { const t = useTheme(); return <Pressable onPress={onPress} style={({ pressed }) => [{ minHeight: 46, borderRadius: 13, backgroundColor: t.bg3, paddingHorizontal: 13, paddingVertical: 9, flexDirection: 'row', alignItems: 'center', gap: 8 }, pressed && { opacity: 0.7 }]}><View style={{ flex: 1 }}><Text style={{ color: t.tx3, fontSize: 11 }}>{label}</Text><Text numberOfLines={1} style={{ color: t.tx, fontSize: 13.5, fontWeight: '700', marginTop: 2 }}>{value}</Text></View><Icons.search size={16} color={t.acTx} sw={2} /></Pressable>; }
@@ -104,4 +168,9 @@ function Action({ text, onPress, color }: { text: string; onPress: () => void; c
 function list(v: unknown): string[] { if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string').map((x) => x.trim()).filter(Boolean); if (typeof v === 'string') { try { const x = JSON.parse(v); if (Array.isArray(x)) return list(x); } catch {} return v.split(',').map((x) => x.trim()).filter(Boolean); } return []; }
 function modelName(x: Record<string, unknown>): string { return String(x.model_id || x.id || x.name || x.upstream_model_id || ''); }
 function cleanScheme(s: Scheme): Scheme { return { ...s, name: s.name.trim(), models: list(s.models), provider_whitelist: list(s.provider_whitelist), provider_blacklist: list(s.provider_blacklist), is_backup: !!s.is_backup }; }
-function groupFromRaw(name?: string, raw?: Record<string, unknown>): GroupDraft { const topModels = list(raw?.models); const rawSchemes = Array.isArray(raw?.schemes) ? raw!.schemes as Record<string, unknown>[] : []; const schemes = rawSchemes.length ? rawSchemes.map((s, i) => ({ id: String(s.id || `legacy-${i}`), name: String(s.name || ''), models: list(s.models), provider_whitelist: list(s.provider_whitelist), provider_blacklist: list(s.provider_blacklist), is_backup: s.is_backup === true })) : [{ id: 'legacy-0', name: '默认方案', models: topModels, provider_whitelist: list(raw?.provider_whitelist), provider_blacklist: list(raw?.provider_blacklist), is_backup: false }]; const active = String(raw?.active_scheme || schemes[0].id); return { originalName: name || '', name: String(raw?.name || name || ''), remark: String(raw?.remark || ''), enabled: raw?.enabled !== false, aliases: list(raw?.aliases), response_model: String(raw?.response_model || ''), metadata_model: String(raw?.metadata_model || ''), backup_model_group: String(raw?.backup_model_group || raw?.backup_group || ''), schemes, active_scheme: schemes.some((s) => s.id === active) ? active : schemes[0].id }; }
+function normalizeMetadataMode(raw: unknown, metadataModel: string): GroupMetadataMode { const mode = String(raw ?? '').trim().toLowerCase(); if (mode === 'min' || mode === 'max' || mode === 'avg' || mode === 'model') return mode; return metadataModel.trim() ? 'model' : 'min'; }
+// 「模型元数据」单选：聚合模式（最大/最小/平均）与逐个真实模型共用一条选择器。
+function metadataSelectValue(draft: GroupDraft): string { return draft.metadata_mode === 'model' ? draft.metadata_model.trim() : draft.metadata_mode; }
+function metadataSelectLabel(draft: GroupDraft): string { return draft.metadata_mode === 'model' ? (draft.metadata_model || '选择真实模型') : METADATA_AGG_LABELS[draft.metadata_mode as 'min' | 'max' | 'avg']; }
+function applyMetadataSelect(draft: GroupDraft, value: string): GroupDraft { if (value === 'min' || value === 'max' || value === 'avg') return { ...draft, metadata_mode: value, metadata_model: '' }; return { ...draft, metadata_mode: 'model', metadata_model: value }; }
+function groupFromRaw(name?: string, raw?: Record<string, unknown>): GroupDraft { const topModels = list(raw?.models); const rawSchemes = Array.isArray(raw?.schemes) ? raw!.schemes as Record<string, unknown>[] : []; const schemes = rawSchemes.length ? rawSchemes.map((s, i) => ({ id: String(s.id || `legacy-${i}`), name: String(s.name || ''), models: list(s.models), provider_whitelist: list(s.provider_whitelist), provider_blacklist: list(s.provider_blacklist), is_backup: s.is_backup === true })) : [{ id: 'legacy-0', name: '默认方案', models: topModels, provider_whitelist: list(raw?.provider_whitelist), provider_blacklist: list(raw?.provider_blacklist), is_backup: false }]; const active = String(raw?.active_scheme || schemes[0].id); const metadataModel = String(raw?.metadata_model || ''); return { originalName: name || '', name: String(raw?.name || name || ''), remark: String(raw?.remark || ''), enabled: raw?.enabled !== false, aliases: list(raw?.aliases), response_model: String(raw?.response_model || ''), metadata_model: metadataModel, metadata_mode: normalizeMetadataMode(raw?.metadata_mode, metadataModel), backup_model_group: String(raw?.backup_model_group || raw?.backup_group || ''), schemes, active_scheme: schemes.some((s) => s.id === active) ? active : schemes[0].id }; }

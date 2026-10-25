@@ -30,6 +30,25 @@ describe('describeTaskRuntimeState', () => {
     expect(state.placeholder).toContain('2/4');
   });
 
+  it('keeps the workspace closed while preparing, even with a session handle', () => {
+    // node_session_id is written the moment dispatch acks, but the file service
+    // is only registered once provisioning finishes — opening the workspace in
+    // between 502s with 'has no "files" service to proxy'.
+    const preparing = describeTaskRuntimeState(task({
+      node_id: 'node-1',
+      node_session_id: 'session-1',
+      runtime_stage: { preparing: true, label: '拉取代码', index: 2, total: 4 },
+    }));
+    expect(preparing.workspaceReady).toBe(false);
+
+    const ready = describeTaskRuntimeState(task({
+      node_id: 'node-1',
+      node_session_id: 'session-1',
+      runtime_stage: { preparing: false, ok: true, label: '运行中' },
+    }));
+    expect(ready.workspaceReady).toBe(true);
+  });
+
   it('allows a pending task with node but no runtime to recover by sending', () => {
     const state = describeTaskRuntimeState(task({ node_id: 'node-1', node_session_id: null }));
     expect(state.canStart).toBe(false); // no separate start button

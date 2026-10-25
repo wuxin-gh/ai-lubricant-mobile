@@ -1,17 +1,14 @@
 /**
- * 任务端口预览 / 网关请求日志的两个底部 sheet（对齐 Web task-detail 的
- * 端口预览 Dialog 与 RequestLogsDialog）。
+ * 任务端口预览底部 sheet（对齐 Web task-detail 的端口预览 Dialog）。
  *
- * 移动端交互：sheet 内二级导航——列表页点一行展开详情（日志为 JSON 全文），
- * 不做 Web 的左右分栏（手机宽度放不下两栏）。
+ * 网关请求日志已下线（用户口径：没必要）；这里只剩端口预览一个 sheet。
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import { FlatList, Linking, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { ApiError } from '@/api/client';
-import { getUserTaskLog, listUserTaskLogs, listUserTaskPorts, type UserTaskLog, type UserTaskPort } from '@/api/task';
+import { listUserTaskPorts, type UserTaskPort } from '@/api/task';
 import { EmptyView } from '@/components/ui';
 import { Icons } from '@/components/Icons';
-import { formatDateTime } from '@/utils/format';
 import { spacing, useTheme, type Theme } from '@/theme';
 
 function SheetShell({ title, sub, onClose, children }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode }) {
@@ -98,101 +95,6 @@ export function TaskPortsSheet({ taskId, onClose }: { taskId: string; onClose: (
           <EmptyView icon="globe" title={supported ? '暂无端口' : '当前节点未提供端口能力'} />
         </View>
       )}
-    </SheetShell>
-  );
-}
-
-function logLine(log: UserTaskLog): string {
-  const raw = log.created_at ?? (log as { time?: number | string }).time;
-  return `${String(log.status_code ?? (log as { status?: number }).status ?? '')} · ${log.total_tokens || 0} tokens · ${formatLogTime(raw)}`;
-}
-
-/** 网关请求日志的时间字段可能是 unix 秒或 ISO 串（与 Web formatTime 同口径）。 */
-function formatLogTime(value: string | number | undefined): string {
-  if (value == null || value === '') return '—';
-  if (typeof value === 'number') return formatDateTime(value);
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
-}
-
-/** 网关请求日志：列表 → 点开看 JSON 详情（对齐 Web RequestLogsDialog 的双栏语义）。 */
-export function TaskLogsSheet({ taskId, onClose }: { taskId: string; onClose: () => void }) {
-  const t = useTheme();
-  const [logs, setLogs] = useState<UserTaskLog[] | null>(null);
-  const [selected, setSelected] = useState<UserTaskLog | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [error, setError] = useState('');
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setSelected(null);
-    try {
-      const page = await listUserTaskLogs(taskId, 100, 0);
-      setLogs(page.rows || []);
-      setError('');
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : '加载请求日志失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [taskId]);
-
-  useEffect(() => { void load(); }, [load]);
-
-  const openLog = useCallback(async (log: UserTaskLog) => {
-    setLoadingDetail(true);
-    try {
-      setSelected(await getUserTaskLog(taskId, Number(log.id)));
-    } catch (e) {
-      setError(e instanceof ApiError ? e.message : '加载日志详情失败');
-    } finally {
-      setLoadingDetail(false);
-    }
-  }, [taskId]);
-
-  return (
-    <SheetShell title="网关请求日志" onClose={selected ? () => setSelected(null) : onClose} sub={selected ? '点击返回箭头回到列表' : undefined}>
-      {selected ? (
-        <View style={{ paddingHorizontal: 14 }}>
-          <Pressable onPress={() => setSelected(null)} style={{ alignSelf: 'flex-start', flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6 }}>
-            <Icons.chevron size={13} color={t.acTx} sw={2.2} style={{ transform: [{ rotate: '180deg' }] }} />
-            <Text style={{ color: t.acTx, fontSize: 12.5, fontWeight: '700' }}>返回列表</Text>
-          </Pressable>
-          <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ borderWidth: 1, borderColor: t.line, borderRadius: 12, padding: 12 }}>
-            <Text selectable style={{ color: t.tx, fontFamily: 'monospace', fontSize: 11, lineHeight: 17 }}>{JSON.stringify(selected, null, 2)}</Text>
-          </ScrollView>
-        </View>
-      ) : (
-        <>
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: spacing.pad }}>
-            <Pressable onPress={() => void load()} disabled={loading} style={{ padding: 6, opacity: loading ? 0.5 : 1 }}>
-              <Icons.refresh size={16} color={t.tx2} sw={2} />
-            </Pressable>
-          </View>
-          {error ? <Text style={{ color: t.red, fontSize: 12, paddingHorizontal: spacing.pad, paddingBottom: 8 }}>{error}</Text> : null}
-          {logs && logs.length === 0 ? (
-            <View style={{ paddingVertical: 26 }}>
-              <EmptyView icon="file" title="暂无请求日志" />
-            </View>
-          ) : (
-            <FlatList
-              data={logs || []}
-              keyExtractor={(log) => String(log.id)}
-              style={{ maxHeight: 430 }}
-              contentContainerStyle={{ paddingHorizontal: spacing.pad, paddingBottom: 8, gap: 6 }}
-              ListEmptyComponent={loading ? null : <Text style={{ color: t.tx3, textAlign: 'center', padding: 20, fontSize: 12 }}>暂无请求日志</Text>}
-              renderItem={({ item }) => (
-                <Pressable onPress={() => void openLog(item)} style={({ pressed }) => [{ borderWidth: 1, borderColor: t.line, borderRadius: 12, padding: 11, backgroundColor: t.bg3 }, pressed && { opacity: 0.75 }]}>
-                  <Text numberOfLines={1} style={{ color: t.tx, fontSize: 13 }}>{String(item.request_path || item.model || `#${item.id}`)}</Text>
-                  <Text style={{ color: t.tx3, fontSize: 11, marginTop: 3 }}>{logLine(item)}</Text>
-                </Pressable>
-              )}
-            />
-          )}
-        </>
-      )}
-      {loadingDetail ? <Text style={{ color: t.tx3, fontSize: 11.5, textAlign: 'center', paddingBottom: 6 }}>加载详情中…</Text> : null}
     </SheetShell>
   );
 }
