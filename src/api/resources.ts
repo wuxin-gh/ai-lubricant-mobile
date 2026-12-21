@@ -9,7 +9,7 @@ import { request } from '@/api/client';
 export type ToolKind = 'cdp' | 'mail' | 'android' | 'ios';
 export type ResourceType = 'cdp_client' | 'mail_account' | 'mail_address' | 'device';
 export interface BuiltinIntegration { tool_kind: ToolKind; display_name: string; description: string; sse_url: string; runtime_status?: string; enabled: boolean; tools?: { name: string; description?: string }[] }
-export interface CdpConnectionInfo { ws_session_url: string; extension_download_url: string; extension_file_name: string }
+export interface CdpConnectionInfo { ws_session_path: string; extension_download_url: string; extension_file_name: string }
 
 export interface BuiltinToolResource { id: number; owner_user_id: string; resource_type: ResourceType; detail_type: ResourceType; revision: number; _secrets?: Record<string, { state: 'set' | 'unset' }>; [key: string]: unknown }
 export interface CdpClientResource extends BuiltinToolResource { name?: string; enabled?: boolean; token_hint?: string; connected?: boolean; pages?: { id: string; url?: string; title?: string; active: boolean }[] }

@@ -15,7 +15,7 @@ import {
   type CdpClientResource,
   type CdpConnectionInfo,
 } from '@/api/resources';
-import { ApiError } from '@/api/client';
+import { ApiError, getBaseUrl } from '@/api/client';
 import { DetailRow, LabeledInput, SectionCard, SwitchRow } from '@/components/admin-ui';
 import { EmptyView, GlassNav, LoadingView, PrimaryButton } from '@/components/ui';
 import { spacing, useTheme } from '@/theme';
@@ -48,6 +48,11 @@ export default function CdpDetailScreen() {
 
   const showSecret = (title: string, secret: string) => Alert.alert(title, `${secret}\n\n完整内容只显示这一次，请复制保存。`, [{ text: '复制', onPress: () => void Clipboard.setStringAsync(secret) }, { text: '我已保存' }]);
 
+  // 后端只下发 WS 会话路径，完整地址用移动端的服务端基址拼（与 task/control 的 WS 同范式）。
+  const wsUrl = connection
+    ? `${getBaseUrl().replace(/^http:/, 'ws:').replace(/^https:/, 'wss:').replace(/\/+$/, '')}${connection.ws_session_path}`
+    : '';
+
   const create = async () => {
     if (busy) return;
     setBusy(true);
@@ -75,7 +80,7 @@ export default function CdpDetailScreen() {
         <SectionCard title="连接信息">
           {connection ? (
             <>
-              <DetailRow label="WebSocket" value={connection.ws_session_url} mono multiline />
+              <DetailRow label="WebSocket" value={wsUrl} mono multiline />
               <DetailRow label="扩展下载" value={connection.extension_download_url} mono multiline />
             </>
           ) : <Text style={{ color: t.tx3, fontSize: 12.5 }}>连接信息不可用</Text>}

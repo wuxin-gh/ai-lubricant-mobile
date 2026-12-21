@@ -1,6 +1,6 @@
 import { request } from '@/api/client';
 
-export type EditorProvider = 'claude' | 'codex' | 'opencode' | 'cursor';
+export type EditorProvider = 'claude' | 'codex' | 'gemini' | 'opencode' | 'cursor' | 'dsh' | 'qoder' | 'qoderclicn' | 'qwen' | 'codebuddy' | 'pi' | 'atomcode' | 'codearts';
 export type EditorBranchMode = 'default' | 'existing' | 'auto';
 export interface EditorSession { id: string; editor_id: string; model?: string | null; models?: string[]; status: string; last_request_at?: string | null; created_at?: string; task_type?: string | null; task_role?: string | null; sub_type?: string | null; issue_id?: string | null; api_key_copy?: { key_masked?: string; disabled?: boolean } }
 export interface EditorInstance { id: string; name?: string; provider: EditorProvider; project_id?: string | null; branch?: string | null; branch_mode?: EditorBranchMode | null; workdir?: string | null; node_id?: string | null; mcp_config?: unknown[]; skill_config?: unknown[]; plugin_config?: unknown[]; prompt_id?: string | null; status: string; sessions?: EditorSession[]; created_at?: string; updated_at?: string }
